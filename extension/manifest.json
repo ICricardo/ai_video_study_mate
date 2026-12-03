@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "伴学 · StudyMate",
+  "version": "1.0.0",
+  "description": "新标签页就是伴学：跟着老师的课走，卡住的地方随时问 AI。",
+  "chrome_url_overrides": { "newtab": "newtab.html" },
+  "action": {
+    "default_title": "打开伴学",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["tabs"],
+  "host_permissions": [
+    "http://localhost:5178/*",
+    "http://127.0.0.1:5178/*"
+  ]
+}

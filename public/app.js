@@ -1,0 +1,1091 @@
+/* 伴学 · 前端 */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+const state = {
+  course: null,
+  courseId: null,
+  t: 0,
+  history: [],
+  streaming: false,
+  autoScroll: true,
+  chatStick: true,
+  mermaidReady: false,
+};
+
+/* ---------------- 基础工具 ---------------- */
+
+function fmt(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function esc(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+let toastTimer;
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('on'), 2400);
+}
+
+async function api(url, opts) {
+  const res = await fetch(url, opts);
+  if (!res.ok) {
+    let msg = `请求失败 ${res.status}`;
+    try { msg = (await res.json()).error || msg; } catch {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+/* ---------------- 视图切换 ---------------- */
+
+function show(view) {
+  ['home', 'progress', 'study'].forEach((v) => $('#view-' + v).classList.toggle('hidden', v !== view));
+  $('#btnExport').style.display = view === 'study' ? '' : 'none';
+  if (view !== 'study') $('#topTitle').textContent = '';
+}
+
+/* ---------------- 首页 ---------------- */
+
+async function renderHome() {
+  show('home');
+  const list = await api('/api/courses');
+  const box = $('#courseList');
+  if (!list.length) {
+    box.innerHTML = `<div class="empty" style="grid-column:1/-1">还没有课。粘贴一个 B站 链接，让 AI 先替你看一遍。</div>`;
+    return;
+  }
+  box.innerHTML = list.map((c) => `
+    <button class="course-card" data-id="${c.id}">
+      ${c.cover ? `<img class="course-cover" src="${esc(c.cover)}" referrerpolicy="no-referrer" />` : `<div class="course-cover"></div>`}
+      <div class="course-info">
+        <h3>${esc(c.title)}</h3>
+        <div class="course-meta">
+          <span>${c.chapterCount} 章</span>
+          <span>·</span>
+          <span>${fmt(c.duration)}</span>
+          ${c.noteCount ? `<span>·</span><span>${c.noteCount} 条笔记</span>` : ''}
+          ${c.status === 'processing' ? '<span class="chip chip-warm">备课中</span>' : ''}
+          ${c.status === 'failed' ? '<span class="chip chip-warm">失败</span>' : ''}
+        </div>
+        ${c.progress ? `<div class="progress-line"><i style="width:${c.progress}%"></i></div>` : ''}
+      </div>
+    </button>`).join('');
+
+  $$('.course-card', box).forEach((el) => el.addEventListener('click', () => openCourse(el.dataset.id)));
+}
+
+$('#logoHome').addEventListener('click', () => { if (state.streaming) return; renderHome(); });
+
+/* ---------------- 导入 ---------------- */
+
+$('#btnStart').addEventListener('click', () => startIngest($('#pasteText').value.trim()));
+$('#urlInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') startIngest($('#pasteText').value.trim()); });
+$('#btnPasteRetry').addEventListener('click', () => {
+  const t = $('#pasteRetry').value.trim();
+  if (!t) return toast('先粘贴点内容');
+  startIngest(t);
+});
+$('#btnBackHome').addEventListener('click', () => renderHome());
+
+async function startIngest(manualText) {
+  const input = $('#urlInput').value.trim() || localStorage.getItem('lastUrl') || '';
+  if (!input) return toast('先粘贴一个视频链接');
+  localStorage.setItem('lastUrl', input);
+
+  const health = await api('/api/health');
+  if (!health.hasKey) return openSettings(true);
+
+  show('progress');
+  $('#progTitle').textContent = '正在备课…';
+  $('#progSub').textContent = 'AI 正在替你先看一遍这节课';
+  $('#progBar').style.width = '0%';
+  $('#progBar').style.background = '';
+  $('#progLog').textContent = '';
+  $('#pasteBox').classList.add('hidden');
+
+  const steps = [
+    ['meta', '解析视频信息'],
+    ['subtitle', '获取字幕'],
+    ['download', '下载视频'],
+    ['audio', '提取音轨 / 语音识别'],
+    ['outline', 'AI 通读并生成学习地图'],
+    ['done', '准备完成'],
+  ];
+  $('#progSteps').innerHTML = steps.map(([k, label], i) => `<div class="step" data-k="${k}"><span class="dot"></span>${label}</div>`).join('');
+
+  try {
+    const { jobId } = await api('/api/ingest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        input,
+        quality: Number($('#selQuality').value),
+        skipVideo: $('#chkNoVideo').checked,
+        forceAsr: $('#chkForceAsr').checked,
+        asrModel: localStorage.getItem('asrModel') || 'small',
+        manualText: manualText || '',
+      }),
+    });
+    watchJob(jobId, steps);
+  } catch (err) {
+    $('#progTitle').textContent = '出错了';
+    $('#progSub').textContent = err.message;
+  }
+}
+
+function watchJob(jobId, steps) {
+  const es = new EventSource(`/api/jobs/${jobId}/events`);
+  es.onmessage = (ev) => {
+    const d = JSON.parse(ev.data);
+    $('#progBar').style.width = Math.min(100, d.pct) + '%';
+    if (d.message) $('#progSub').textContent = d.message;
+    if (d.logs?.length) $('#progLog').textContent = d.logs.join('\n');
+
+    const alias = { asr: 'audio', subtitle: 'subtitle' };
+    const key = alias[d.step] || d.step;
+    const curIdx = steps.findIndex(([k]) => k === key);
+    $$('#progSteps .step').forEach((el, i) => {
+      el.classList.toggle('done', curIdx > i || d.status === 'done');
+      el.classList.toggle('active', i === curIdx && d.status === 'running');
+    });
+
+    if (d.status === 'done' && d.courseId && d.courseId !== 'pending') {
+      es.close();
+      setTimeout(() => openCourse(d.courseId), 500);
+    }
+    if (d.status === 'error') {
+      es.close();
+      $('#progTitle').textContent = '备课没成功';
+      $('#progSub').textContent = d.error || '未知错误';
+      $('#progBar').style.background = '#b4530a';
+      $('#progLog').textContent = (d.logs || []).join('\n');
+      $('#pasteBox').classList.remove('hidden');
+    }
+  };
+  es.onerror = () => es.close();
+}
+
+/* ---------------- 打开课程 ---------------- */
+
+async function openCourse(id) {
+  state.courseId = id;
+  const data = await api(`/api/courses/${id}`);
+  state.course = data;
+  // 对话历史按「讲义版本」隔离：重新备课后旧对话自动作废，
+  // 否则模型会顺着上一版（可能是错的）内容继续答。
+  state.chatKey = 'chat:' + id + ':' + (data.outline?.generatedAt || 'x');
+
+  if (data.meta.status === 'processing') {
+    show('progress');
+    $('#progTitle').textContent = '这节课还在备…';
+    $('#progSub').textContent = '稍等一下，AI 正在通读全片';
+    return;
+  }
+  if (!data.outline) {
+    show('progress');
+    $('#progTitle').textContent = data.meta.status === 'processing' ? '这节课还在备…' : '这节课没生成讲义';
+    $('#progSub').textContent = data.meta.error || '可能是字幕缺失或模型调用失败。把文稿粘进来可以重新备课。';
+    $('#progBar').style.width = data.meta.status === 'processing' ? '40%' : '0%';
+    $('#pasteBox').classList.remove('hidden');
+    localStorage.setItem('lastUrl', data.meta.input || '');
+    return;
+  }
+
+  localStorage.removeItem('chat:' + id); // 旧版本遗留的对话，直接丢掉
+  state.history = JSON.parse(localStorage.getItem(state.chatKey) || '[]');
+  state.t = Number(localStorage.getItem('t:' + id) || 0);
+  if (data.meta.input && /^https?:/.test(data.meta.input)) localStorage.setItem('lastUrl', data.meta.input);
+  $('#topTitle').textContent = data.meta.title;
+  show('study');
+  applyLayout(layout || defaultLayout());
+  renderPlayer();
+  if (!localStorage.getItem(LAYOUT_KEY)) applyLayout(defaultLayout()); // 用真实栏高校准一次
+  renderSubs();
+  renderOutline();
+  renderNotes();
+  renderChat();
+  setTab('outline');
+  updateTimeLabel();
+}
+
+/* ---------------- 可拖动分隔条 ---------------- */
+
+const LAYOUT_KEY = 'layout:v2';
+const LIM = { leftMin: 380, rightMin: 340, playerMin: 170, subsMin: 90 };
+let layout = null;
+
+function studyBox() {
+  const el = $('#view-study');
+  return { w: el.clientWidth, h: el.clientHeight };
+}
+
+/** 播放器之外固定占掉的高度：信息栏 + 章节条 + 分隔条 */
+function chromeH() {
+  const u = document.querySelector('.underbar');
+  const s = document.querySelector('#chapterStrip');
+  const h = (u ? u.offsetHeight : 0) + (s ? s.offsetHeight : 0) + 7;
+  return h > 20 ? h : 110;
+}
+
+function defaultLayout() {
+  const { w, h } = studyBox();
+  const W = w || window.innerWidth;
+  const H = h || window.innerHeight - 56;
+  const leftW = Math.round(Math.min(W * 0.62, W - 380));
+  // 让播放器正好按 16:9 铺满，不留黑边；但最多吃掉 62% 的高度
+  const playerH = Math.min((leftW * 9) / 16, Math.round(H * 0.62));
+  return { leftW, subsH: Math.round(H - playerH - chromeH()) };
+}
+
+function applyLayout(l, save) {
+  const { w, h } = studyBox();
+  if (!w || !h) { layout = l; return; } // 视图还没显示，等 show('study') 再算
+  const leftW = Math.max(LIM.leftMin, Math.min(l.leftW, w - LIM.rightMin - 7));
+  const maxSubs = h - LIM.playerMin - chromeH();
+  const subsH = Math.max(LIM.subsMin, Math.min(l.subsH, Math.max(LIM.subsMin, maxSubs)));
+  layout = { leftW, subsH };
+  $('#view-study').style.setProperty('--left-w', leftW + 'px');
+  $('.left-col').style.setProperty('--subs-h', subsH + 'px');
+  if (save) localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+}
+
+function initLayout() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null'); } catch {}
+  applyLayout(saved && saved.leftW > 0 && saved.subsH > 0 ? saved : defaultLayout());
+}
+
+function bindSplitter(el, cursor, onDrag) {
+  if (!el) return;
+  let start = null;
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    start = { x: e.clientX, y: e.clientY, base: { ...layout } };
+    el.classList.add('dragging');
+    document.body.classList.add('resizing');
+    document.body.style.cursor = cursor;
+    try { el.setPointerCapture(e.pointerId); } catch {}
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!start) return;
+    onDrag(e.clientX - start.x, e.clientY - start.y, start.base);
+  });
+  const end = (e) => {
+    if (!start) return;
+    start = null;
+    el.classList.remove('dragging');
+    document.body.classList.remove('resizing');
+    document.body.style.cursor = '';
+    try { el.releasePointerCapture(e.pointerId); } catch {}
+    if (layout) localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('dblclick', () => {
+    applyLayout(defaultLayout(), true);
+    toast('已恢复默认比例');
+  });
+}
+
+function playerAspect() {
+  const v = $('#video');
+  if (v && v.videoWidth && v.videoHeight) return v.videoWidth / v.videoHeight;
+  return 16 / 9;
+}
+
+bindSplitter($('#splitV'), 'col-resize', (dx, dy, base) => {
+  // 拉宽左栏时，按画面比例把字幕区一起收窄，避免视频两边出现黑边
+  const { w: W, h: H } = studyBox();
+  const leftW = Math.max(LIM.leftMin, Math.min(base.leftW + dx, W - LIM.rightMin - 7));
+  const subsH = Math.round(H - leftW / playerAspect() - chromeH());
+  applyLayout({ leftW, subsH });
+});
+
+bindSplitter($('#splitH'), 'row-resize', (dx, dy, base) => {
+  applyLayout({ leftW: base.leftW, subsH: base.subsH - dy });
+});
+
+window.addEventListener('resize', () => { if (layout) applyLayout(layout); });
+
+/* ---------------- 播放器 ---------------- */
+
+function renderPlayer() {
+  const { meta, hasVideo } = state.course;
+  const box = $('#playerBox');
+  if (hasVideo) {
+    box.innerHTML = `<video id="video" src="/media/${encodeURIComponent(meta.id)}" controls preload="metadata" playsinline></video>`;
+    const v = $('#video');
+    v.addEventListener('loadedmetadata', () => {
+      if (state.t > 3) v.currentTime = state.t;
+      updateTimeLabel();
+    });
+    v.addEventListener('timeupdate', () => {
+      state.t = v.currentTime;
+      onTimeUpdate();
+    });
+    v.addEventListener('pause', saveProgress);
+    setInterval(() => { if (v.paused) saveProgress(); }, 10000);
+  } else {
+    const p = meta.page || 1;
+    box.innerHTML = `
+      <iframe id="biliFrame" src="https://player.bilibili.com/player.html?bvid=${meta.bvid}&p=${p}&autoplay=0&danmaku=0&high_quality=1" allowfullscreen scrolling="no" frameborder="0"></iframe>
+      <div style="padding:8px 16px;font-size:12px;color:#8d867a;background:#16150f">
+        播放器加载不出来？<a href="https://www.bilibili.com/video/${meta.bvid}?p=${p}" target="_blank" rel="noreferrer" style="color:#8fd0b8">去 B站 看</a>
+        ，这个页面仍然可以对照讲义提问（点章节会切换提问的时间点）。
+      </div>`;
+  }
+  renderStrip();
+}
+
+function seek(t) {
+  const v = $('#video');
+  if (v) {
+    const apply = () => {
+      v.currentTime = t;
+      if (v.paused) v.play().catch(() => {});
+    };
+    if (v.readyState >= 1) apply();
+    else v.addEventListener('loadedmetadata', apply, { once: true });
+  } else {
+    const meta = state.course.meta;
+    $('#biliFrame').src = `https://player.bilibili.com/player.html?bvid=${meta.bvid}&p=${meta.page || 1}&autoplay=1&danmaku=0&t=${Math.floor(t)}`;
+    state.t = t;
+    onTimeUpdate();
+  }
+}
+
+$('#btnBack30').addEventListener('click', () => seek(Math.max(0, state.t - 30)));
+
+$('#nowSub').addEventListener('click', () => {
+  const segs = state.course?.segments || [];
+  const i = Number($('#nowSub').dataset.i);
+  if (Number.isInteger(i) && segs[i]) {
+    seek(segs[i].start);
+    const el = $('#nowSub');
+    el.classList.remove('flash');
+    void el.offsetWidth;
+    el.classList.add('flash');
+  }
+});
+
+let saveTimer;
+function saveProgress() {
+  const v = $('#video');
+  if (!v || !v.duration) return;
+  const pct = Math.round((v.currentTime / v.duration) * 100);
+  localStorage.setItem('t:' + state.courseId, String(Math.floor(v.currentTime)));
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    fetch('/api/progress', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ courseId: state.courseId, progress: pct }),
+    }).catch(() => {});
+  }, 2000);
+}
+
+function updateTimeLabel() {
+  const v = $('#video');
+  const dur = v ? v.duration : state.course.meta.duration;
+  $('#timeLabel').textContent = `${fmt(state.t)} / ${fmt(dur || 0)}`;
+}
+
+let lastChapterId = null;
+function onTimeUpdate() {
+  updateTimeLabel();
+  $('#ctxChip').textContent = '此刻 ' + fmt(state.t);
+
+  const ch = chapterAt(state.t);
+  if (ch && ch.id !== lastChapterId) {
+    lastChapterId = ch.id;
+    $('#ctxChapter').textContent = `第 ${ch.id} 章 · ${ch.title}`;
+    $('#curChapterName').textContent = `第 ${ch.id} 章 · ${ch.title}`;
+    $$('.chapter').forEach((el) => el.classList.toggle('cur', Number(el.dataset.ch) === ch.id));
+    $$('.chapter-seg').forEach((el, i) => {
+      el.classList.toggle('cur', i + 1 === ch.id);
+      el.classList.toggle('done', i + 1 < ch.id);
+    });
+  }
+  highlightSub();
+}
+
+function chapterAt(t) {
+  const chs = state.course.outline.chapters;
+  return chs.find((c) => t >= c.start && t < c.end) || chs[chs.length - 1];
+}
+
+function renderStrip() {
+  const chs = state.course.outline.chapters;
+  const total = state.course.meta.duration || 1;
+  $('#chapterStrip').innerHTML = chs.map((c, i) =>
+    `<div class="chapter-seg" data-t="${c.start}" style="flex:${(c.end - c.start) / total}" title="${esc(c.title)}"></div>`
+  ).join('');
+  $$('.chapter-seg').forEach((el) => el.addEventListener('click', () => seek(Number(el.dataset.t))));
+}
+
+/* ---------------- 字幕 ---------------- */
+
+let subEls = [];
+function renderSubs() {
+  const segs = state.course.segments || [];
+  curSubIdx = -1;
+  $('#subsCount').textContent = segs.length ? `${segs.length} 句` : '';
+  if (!segs.length) {
+    $('#subsList').innerHTML = `<div class="empty">这节课没有字幕。<br/>可以在讲义和提问里学，AI 依然知道每段在讲什么。</div>`;
+    subEls = [];
+    setIdleSub('这节课没有字幕，按讲义和提问来学即可');
+    return;
+  }
+  $('#subsList').innerHTML = segs.map((s, i) =>
+    `<div class="sub" data-i="${i}" data-t="${s.start}"><span class="ts">${fmt(s.start)}</span><span>${esc(s.text)}</span></div>`
+  ).join('');
+  subEls = $$('#subsList .sub');
+  subEls.forEach((el) => el.addEventListener('click', () => {
+    state.autoScroll = true; // 点了某句就重新跟随
+    seek(Number(el.dataset.t));
+  }));
+  curSubIdx = -1;
+  highlightSub(); // 列表建好后补一次高亮，让信息栏和列表同步
+
+  const panel = $('#subsList');
+  if (panel._bound) return;
+  panel._bound = true;
+  // 只有真实输入才算「用户在翻字幕」，程序自己滚不会打断跟随
+  const pause = () => {
+    state.autoScroll = false;
+    clearTimeout(panel._t);
+    panel._t = setTimeout(() => { state.autoScroll = true; }, 4000);
+  };
+  panel.addEventListener('wheel', pause, { passive: true });
+  panel.addEventListener('touchstart', pause, { passive: true });
+}
+
+/* 当前这句：固定在信息栏里，不用去列表里找 */
+function setNowSub(idx, seg) {
+  const el = $('#nowSub');
+  if (!el) return;
+  el.dataset.i = idx;
+  el.classList.remove('idle');
+  el.innerHTML = `<span class="txt">${esc(seg.text)}</span>`;
+}
+
+function setIdleSub(msg) {
+  const el = $('#nowSub');
+  if (!el) return;
+  delete el.dataset.i;
+  el.classList.add('idle');
+  el.innerHTML = `<span class="txt">${esc(msg)}</span>`;
+}
+
+let curSubIdx = -1;
+function highlightSub() {
+  const segs = state.course.segments || [];
+  if (!segs.length) return;
+  let idx = -1;
+  for (let i = 0; i < segs.length; i++) {
+    if (segs[i].start <= state.t) idx = i; else break;
+  }
+  if (idx === -1 && state.t <= (segs[0]?.start || 0)) idx = 0;
+  if (idx === curSubIdx) return;
+  curSubIdx = idx;
+  const seg = segs[idx];
+  if (seg) setNowSub(idx, seg);
+  subEls.forEach((el, i) => el.classList.toggle('cur', i === idx));
+  if (idx >= 0 && state.autoScroll) {
+    const el = subEls[idx];
+    const panel = $('#subsList');
+    if (!el || !panel) return;
+    const rect = el.getBoundingClientRect();
+    const prect = panel.getBoundingClientRect();
+    const delta = rect.top - prect.top - panel.clientHeight * 0.42;
+    if (Math.abs(delta) > 4) panel.scrollTop += delta;
+  }
+}
+
+/* ---------------- 讲义 ---------------- */
+
+function renderOutline() {
+  const o = state.course.outline;
+  const cur = chapterAt(state.t);
+  const html = `
+    <div class="overview">
+      <div class="one">${esc(o.oneLine || '')}</div>
+      <div class="meta">
+        ${o.level ? `<span class="chip">${esc(o.level)}</span>` : ''}
+        <span class="chip chip-line">${o.chapters.length} 章</span>
+        ${o.prerequisites?.length ? `<span style="margin-left:2px">前置：${esc(o.prerequisites.join('、'))}</span>` : ''}
+      </div>
+      <button class="btn btn-sm" id="btnOverview" style="margin-top:10px">先给我 3 分钟导读</button>
+    </div>
+    ${o.takeaways?.length ? `
+      <div class="kv" style="margin-bottom:16px">
+        <div class="kv-label">这节课最该带走的</div>
+        <ul>${o.takeaways.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+      </div>` : ''}
+    ${o.chapters.map((c) => `
+      <div class="chapter ${c.id === cur.id ? 'cur open' : ''}" data-ch="${c.id}">
+        <div class="chapter-head">
+          <span class="chapter-num">${c.id}</span>
+          <span class="chapter-title">${esc(c.title)}</span>
+          <span class="chapter-time">${fmt(c.start)}</span>
+        </div>
+        <div class="chapter-body">
+          <p class="summary">${esc(c.summary)}</p>
+          ${c.points?.length ? `<div class="kv"><div class="kv-label">要点</div><ul>${c.points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>` : ''}
+          ${c.concepts?.length ? `<div class="kv"><div class="kv-label">概念</div>${c.concepts.map((x) => `<div class="concept"><b>${esc(x.term)}</b><span>${esc(x.def)}</span></div>`).join('')}</div>` : ''}
+          ${c.pitfalls?.length ? c.pitfalls.map((p) => `<div class="pitfall">容易卡住：${esc(p)}</div>`).join('') : ''}
+          <div class="ask-row">
+            ${(c.ask || []).map((q) => `<button class="ask-chip" data-q="${esc(q)}">${esc(q)}</button>`).join('')}
+            <button class="ask-chip" data-seek="${c.start}">从这章开头看</button>
+          </div>
+        </div>
+      </div>`).join('')}
+  `;
+  const panel = $('#panel-outline');
+  panel.innerHTML = html;
+
+  $$('.chapter-head', panel).forEach((h) => {
+    h.addEventListener('click', () => {
+      const card = h.parentElement;
+      card.classList.toggle('open');
+      seek(Number(state.course.outline.chapters.find((c) => c.id === Number(card.dataset.ch)).start));
+    });
+  });
+  $$('.ask-chip[data-q]', panel).forEach((b) => b.addEventListener('click', () => ask(b.dataset.q, 'explain')));
+  $$('.ask-chip[data-seek]', panel).forEach((b) => b.addEventListener('click', () => seek(Number(b.dataset.seek))));
+  const ov = $('#btnOverview', panel);
+  if (ov) ov.addEventListener('click', () => ask('先带我把整门课过一遍，我怕看着看着跑偏', 'overview'));
+}
+
+/* ---------------- 标签页 ---------------- */
+
+function setTab(name) {
+  $$('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === name));
+  $$('.panel').forEach((p) => p.classList.toggle('on', p.id === 'panel-' + name));
+  if (name === 'chat') setTimeout(() => $('#askInput').focus(), 60);
+}
+$$('.tab').forEach((t) => t.addEventListener('click', () => setTab(t.dataset.tab)));
+
+/* ---------------- 聊天 ---------------- */
+
+function renderChat() {
+  const box = $('#chatScroll');
+  if (!state.history.length) {
+    box.innerHTML = `<div class="empty">
+      卡住就问，不用组织语言。<br/>
+      AI 知道老师此刻在讲哪一句、这一章在整门课里的位置。<br/>
+      <span style="color:#b4530a">点下面的快捷按钮试试「画张图」。</span>
+    </div>`;
+    return;
+  }
+  box.innerHTML = state.history.map((m, i) => msgHtml(m, i)).join('');
+  paintDiagrams(box);
+  box.scrollTop = box.scrollHeight;
+}
+
+function msgHtml(m, i) {
+  if (m.role === 'user') {
+    return `<div class="msg user"><div class="who">${esc(m.at || '')}</div><div class="bubble">${esc(m.content)}</div></div>`;
+  }
+  return `<div class="msg ai" data-i="${i}"><div class="who"><span class="chip">助教</span>${m.at ? `<span>${esc(m.at)}</span>` : ''}</div><div class="bubble">${md(m.content)}</div></div>`;
+}
+
+function saveChat() {
+  localStorage.setItem(state.chatKey || 'chat:' + state.courseId, JSON.stringify(state.history.slice(-40)));
+}
+
+const QUICK_TEXT = {
+  explain: '这段我没听懂，帮我讲清楚',
+  example: '举个例子说明这段',
+  why: '为什么会这样？讲讲背后的原理',
+  draw: '用一张图把这段讲清楚',
+  relate: '这段和前面讲的关系是什么',
+  quiz: '考考我，看看我有没有真懂',
+};
+
+$$('.quick').forEach((b) => b.addEventListener('click', () => {
+  ask(QUICK_TEXT[b.dataset.mode], b.dataset.mode);
+}));
+
+$('#btnSend').addEventListener('click', () => {
+  const v = $('#askInput').value.trim();
+  if (v) ask(v, 'explain');
+});
+
+$('#btnClearChat').addEventListener('click', () => {
+  if (!state.history.length) return toast('对话本来就是空的');
+  state.history = [];
+  saveChat();
+  renderChat();
+  toast('已清空，重新开始问');
+});
+$('#askInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    const v = $('#askInput').value.trim();
+    if (v) ask(v, 'explain');
+  }
+});
+$('#askInput').addEventListener('input', (e) => {
+  e.target.style.height = 'auto';
+  e.target.style.height = Math.min(120, e.target.scrollHeight) + 'px';
+});
+
+async function ask(question, mode) {
+  if (state.streaming) return toast('等这次回答说完');
+  state.streaming = true;
+  setTab('chat');
+  $('#btnSend').disabled = true;
+  $('#askInput').value = '';
+  $('#askInput').style.height = 'auto';
+
+  const ctxLabel = `第 ${chapterAt(state.t).id} 章 · ${fmt(state.t)}`;
+  state.history.push({ role: 'user', content: question, at: fmt(state.t) });
+
+  const box = $('#chatScroll');
+  box.innerHTML = state.history.map((m, i) => msgHtml(m, i)).join('') +
+    `<div class="msg ai" id="liveMsg"><div class="who"><span class="chip">助教</span><span>${ctxLabel}</span></div><div class="bubble" id="liveBubble"><span class="typing"><i></i><i></i><i></i></span></div></div>`;
+  paintDiagrams(box);
+  box.scrollTop = box.scrollHeight;
+
+  let acc = '';
+  let raf = null;
+  const paint = () => {
+    raf = null;
+    const b = $('#liveBubble');
+    if (!b) return;
+    b.innerHTML = md(acc) || '<span class="typing"><i></i><i></i><i></i></span>';
+    if (state.chatStick) box.scrollTop = box.scrollHeight;
+  };
+
+  try {
+    const res = await fetch('/api/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        courseId: state.courseId,
+        t: state.t,
+        question,
+        mode,
+        history: state.history.slice(-7, -1).map((m) => ({ role: m.role, content: m.content })),
+      }),
+    });
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      throw new Error(j.error || '请求失败');
+    }
+
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop() || '';
+      for (const part of parts) {
+        const line = part.trim();
+        if (!line.startsWith('data:')) continue;
+        let d;
+        try { d = JSON.parse(line.slice(5).trim()); } catch { continue; }
+        if (d.type === 'delta') {
+          acc += d.text;
+          if (!raf) raf = requestAnimationFrame(paint);
+        } else if (d.type === 'error') {
+          throw new Error(d.message);
+        }
+      }
+    }
+  } catch (err) {
+    acc = acc || '';
+    toast(err.message);
+    if (!acc) acc = `出错了：${err.message}`;
+  }
+
+  if (raf) cancelAnimationFrame(raf);
+  state.history.push({ role: 'assistant', content: acc, at: ctxLabel });
+  saveChat();
+  renderChat();
+  state.streaming = false;
+  $('#btnSend').disabled = false;
+}
+
+/* ---------------- Markdown 渲染 ---------------- */
+
+function md(text) {
+  if (!text) return '';
+  const blocks = [];
+  let src = String(text).replace(/\r\n/g, '\n');
+
+  // 代码块（前后强制换行，避免和正文粘在同一行）
+  src = src.replace(/```(\w*)\n?([\s\S]*?)(?:```|$)/g, (m, lang, code) => {
+    const i = blocks.length;
+    blocks.push({ lang: (lang || '').toLowerCase(), code: code.replace(/\s+$/, '') });
+    return `\n\u0000BLOCK${i}\u0000\n`;
+  });
+
+  const lines = src.split('\n');
+  let html = '';
+  let listType = null;
+  let inQuote = false;
+
+  const closeList = () => { if (listType) { html += `</${listType}>`; listType = null; } };
+
+  for (let raw of lines) {
+    const line = raw.trimEnd();
+    const blockMatch = line.match(/^\u0000BLOCK(\d+)\u0000$/);
+    if (blockMatch) {
+      closeList();
+      html += renderBlock(blocks[Number(blockMatch[1])]);
+      continue;
+    }
+    if (!line.trim()) { closeList(); continue; }
+
+    if (/^###\s+/.test(line)) { closeList(); html += `<h4>${inline(line.replace(/^###\s+/, ''))}</h4>`; continue; }
+    if (/^##\s+/.test(line)) { closeList(); html += `<h3>${inline(line.replace(/^##\s+/, ''))}</h3>`; continue; }
+    if (/^#\s+/.test(line)) { closeList(); html += `<h3>${inline(line.replace(/^#\s+/, ''))}</h3>`; continue; }
+    if (/^>\s?/.test(line)) {
+      closeList();
+      if (!inQuote) { html += '<blockquote>'; inQuote = true; }
+      html += inline(line.replace(/^>\s?/, '')) + '<br/>';
+      continue;
+    }
+    if (inQuote) { html += '</blockquote>'; inQuote = false; }
+
+    const ol = line.match(/^\s*(\d+)[.、)]\s+(.*)$/);
+    const ul = line.match(/^\s*[-*·]\s+(.*)$/);
+    if (ol) {
+      if (listType !== 'ol') { closeList(); html += '<ol>'; listType = 'ol'; }
+      html += `<li>${inline(ol[2])}</li>`;
+      continue;
+    }
+    if (ul) {
+      if (listType !== 'ul') { closeList(); html += '<ul>'; listType = 'ul'; }
+      html += `<li>${inline(ul[1])}</li>`;
+      continue;
+    }
+    closeList();
+    html += `<p>${inline(line)}</p>`;
+  }
+  closeList();
+  if (inQuote) html += '</blockquote>';
+  return html;
+}
+
+function inline(t) {
+  return esc(t)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+
+function renderBlock(b) {
+  if (b.lang === 'mermaid') {
+    return `<div class="diagram" data-mermaid="${esc(b.code)}"></div>`;
+  }
+  if (b.lang === 'svg') {
+    const clean = b.code.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/on\w+\s*=\s*"[^"]*"/gi, '');
+    return `<div class="diagram">${clean}</div>`;
+  }
+  return `<pre><code>${esc(b.code)}</code></pre>`;
+}
+
+let mermaidSeq = 0;
+async function paintDiagrams(root) {
+  if (!window.mermaid) return;
+  if (!state.mermaidReady) {
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: 'base',
+      securityLevel: 'loose',
+      fontFamily: '"PingFang SC","Microsoft YaHei",sans-serif',
+      flowchart: { useMaxWidth: false, htmlLabels: true, nodeSpacing: 34, rankSpacing: 44, curve: 'basis' },
+      sequence: { useMaxWidth: false },
+      mindmap: { useMaxWidth: false },
+      themeVariables: {
+        background: '#fbfaf6',
+        primaryColor: '#eaf2ee',
+        primaryTextColor: '#1b1a17',
+        primaryBorderColor: '#8bb3a4',
+        lineColor: '#7a7368',
+        secondaryColor: '#fdf1e3',
+        tertiaryColor: '#f3efe6',
+        fontSize: '14px',
+      },
+    });
+    state.mermaidReady = true;
+  }
+  for (const el of $$('.diagram[data-mermaid]', root)) {
+    if (el.dataset.done) continue;
+    el.dataset.done = '1';
+    const code = el.dataset.mermaid;
+    try {
+      const { svg } = await mermaid.render('mmd' + mermaidSeq++, code);
+      el.innerHTML = svg;
+      el.addEventListener('click', () => {
+        $('#lightboxInner').innerHTML = svg;
+        $('#lightbox').classList.remove('hidden');
+      });
+      // 图比面板宽时给个提示，避免用户以为被裁掉了
+      requestAnimationFrame(() => {
+        const node = el.querySelector('svg');
+        if (node && node.getBoundingClientRect().width > el.clientWidth + 4) {
+          const tip = document.createElement('div');
+          tip.className = 'cap';
+          tip.textContent = '图较宽，点击可放大';
+          el.appendChild(tip);
+        }
+      });
+    } catch (e) {
+      el.innerHTML = `<pre style="text-align:left"><code>${esc(code)}</code></pre>`;
+    }
+  }
+  // SVG 图也可以点开看大图
+  for (const el of $$('.diagram:not([data-mermaid])', root)) {
+    if (el.dataset.zoom) continue;
+    el.dataset.zoom = '1';
+    el.addEventListener('click', () => {
+      $('#lightboxInner').innerHTML = el.innerHTML;
+      $('#lightbox').classList.remove('hidden');
+    });
+  }
+}
+
+$('#lightbox').addEventListener('click', () => $('#lightbox').classList.add('hidden'));
+
+/* ---------------- 笔记 ---------------- */
+
+$('#btnMark').addEventListener('click', () => {
+  setTab('notes');
+  setTimeout(() => $('#noteInput')?.focus(), 80);
+});
+
+function renderNotes() {
+  const notes = [...(state.course.notes || [])].sort((a, b) => a.t - b.t);
+  $('#noteBadge').textContent = notes.length;
+  $('#panel-notes').innerHTML = `
+    <div style="display:flex;gap:8px;margin-bottom:16px">
+      <textarea id="noteInput" rows="2" placeholder="这一处哪里不懂？（会记下当前时间 ${fmt(state.t)}）"
+        style="flex:1;resize:none;border:1px solid var(--line);border-radius:10px;padding:8px 11px;font-size:13px;outline:none"></textarea>
+      <button class="btn btn-primary" id="btnSaveNote">记下</button>
+    </div>
+    ${notes.length ? notes.map((n) => `
+      <div class="note-item">
+        <span class="note-ts" data-t="${n.t}">${fmt(n.t)}</span>
+        <div class="note-body">${esc(n.text)}</div>
+        <button class="note-del" data-id="${n.id}" title="删除">×</button>
+      </div>`).join('') : `<div class="empty">还没有标记。<br/>看的时候卡住就点「标记此处不懂」，回头一次补完。</div>`}
+  `;
+
+  $('#btnSaveNote').addEventListener('click', async () => {
+    const text = $('#noteInput').value.trim();
+    if (!text) return;
+    const ch = chapterAt(state.t);
+    const note = await api('/api/notes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ courseId: state.courseId, t: state.t, text, chapterId: ch.id, kind: 'confused' }),
+    });
+    state.course.notes.push(note);
+    renderNotes();
+    toast('已记下');
+  });
+
+  $$('.note-ts', $('#panel-notes')).forEach((el) => el.addEventListener('click', () => seek(Number(el.dataset.t))));
+  $$('.note-del', $('#panel-notes')).forEach((el) => el.addEventListener('click', async () => {
+    await fetch(`/api/notes/${state.courseId}/${el.dataset.id}`, { method: 'DELETE' });
+    state.course.notes = state.course.notes.filter((n) => n.id !== el.dataset.id);
+    renderNotes();
+  }));
+}
+
+/* ---------------- 模型切换 ---------------- */
+
+const MODEL_ICONS = { deepseek: '☁', ollama: '▣', custom: '⚙' };
+const MODEL_SHORT = { deepseek: 'DeepSeek', ollama: '本地 Qwen', custom: '自定义' };
+
+let providerCache = null;
+
+async function refreshModel() {
+  try {
+    const p = await api('/api/providers');
+    providerCache = p;
+    $('#modelName').textContent = MODEL_SHORT[p.current] || p.model || '模型';
+
+    const dot = $('#modelDot');
+    let cls = 'mdot';
+    if (p.current === 'ollama') {
+      cls += p.local.online ? ' ok' : ' warn';
+    } else if (p.current === 'custom') {
+      cls += p.baseUrl ? ' ok' : ' warn';
+    } else {
+      cls += p.hasKey ? ' ok' : ' warn';
+    }
+    dot.className = cls;
+
+    renderModelMenu(p);
+  } catch {
+    /* 服务没起来时静默，不打扰首页 */
+  }
+}
+
+function renderModelMenu(p) {
+  $('#mmList').innerHTML = p.providers.map((it) => {
+    let stateText = '';
+    let stateCls = '';
+    if (it.id === 'ollama') {
+      if (p.local.online) {
+        const has = p.local.models.length > 0;
+        stateText = has ? `已就绪 · ${p.local.models.join(' / ')}` : '服务在线，但还没拉取模型';
+        stateCls = has ? 'ok' : 'bad';
+      } else {
+        stateText = '未运行 · 打开 Ollama 后自动可用';
+        stateCls = 'bad';
+      }
+    } else if (it.id === 'deepseek') {
+      stateText = it.ready ? 'Key 已保存' : '还没填 Key，去设置里填';
+      stateCls = it.ready ? 'ok' : 'bad';
+    } else {
+      stateText = it.baseUrl ? it.baseUrl : '未配置，去设置里填';
+      stateCls = it.baseUrl ? 'ok' : 'bad';
+    }
+    return `<button class="mm-item ${it.id === p.current ? 'on' : ''}" data-id="${it.id}">
+      <span class="mm-ico">${MODEL_ICONS[it.id] || '·'}</span>
+      <span class="mm-body">
+        <span class="mm-title">${it.name}<span class="tag">${it.tag}</span></span>
+        <span class="mm-desc">${it.desc}</span>
+        <span class="mm-state ${stateCls}">${stateText}</span>
+      </span>
+      <span class="mm-check">✓</span>
+    </button>`;
+  }).join('');
+
+  $$('.mm-item', $('#mmList')).forEach((b) => {
+    b.addEventListener('click', () => switchProvider(b.dataset.id));
+  });
+
+  const cur = p.providers.find((x) => x.id === p.current);
+  $('#mmFoot').innerHTML = cur
+    ? `当前：<code>${p.model || '未设置'}</code>`
+    : '';
+}
+
+function hideModelMenu() {
+  $('#modelMenu').classList.add('hidden');
+}
+
+async function switchProvider(id) {
+  if (providerCache && providerCache.current === id) {
+    hideModelMenu();
+    return;
+  }
+  try {
+    const r = await api('/api/provider', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    hideModelMenu();
+    await refreshModel();
+    toast(`已切换到 ${r.model}`);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+$('#btnModel').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const menu = $('#modelMenu');
+  const willOpen = menu.classList.contains('hidden');
+  if (willOpen) refreshModel();
+  menu.classList.toggle('hidden', !willOpen);
+});
+
+$('#modelMenu').addEventListener('click', (e) => e.stopPropagation());
+document.addEventListener('click', hideModelMenu);
+
+/* ---------------- 设置 ---------------- */
+
+function openSettings(force) {
+  $('#settingsMask').classList.remove('hidden');
+  api('/api/settings').then((s) => {
+    $('#setBase').value = s.baseUrl || '';
+    $('#setModel').value = s.model || '';
+    $('#setKey').value = '';
+    $('#setKey').placeholder = s.hasKey ? '已保存（留空则不修改）' : 'sk-...';
+    $('#setSess').value = '';
+    $('#setSess').placeholder = s.hasSess ? '已保存（留空则不修改）' : '浏览器登录 B站 后，从 Cookie 里复制 SESSDATA';
+    $('#setAsr').value = localStorage.getItem('asrModel') || 'small';
+  });
+  if (force) $('#settingsMask').dataset.force = '1';
+}
+
+$('#btnSettings').addEventListener('click', () => openSettings(false));
+$('#btnCancelSet').addEventListener('click', () => $('#settingsMask').classList.add('hidden'));
+$$('.preset').forEach((p) => p.addEventListener('click', () => {
+  $('#setBase').value = p.dataset.base;
+  $('#setModel').value = p.dataset.model;
+}));
+
+$('#btnSaveSet').addEventListener('click', async () => {
+  const base = $('#setBase').value.trim();
+  const model = $('#setModel').value.trim();
+  const body = { baseUrl: base, model };
+
+  // 根据填的地址反推是哪个来源，避免覆盖错档案
+  if (/api\.deepseek\.com/i.test(base)) body.provider = 'deepseek';
+  else if (/(127\.0\.0\.1|localhost):11434/i.test(base)) body.provider = 'ollama';
+  else body.provider = 'custom';
+
+  const key = $('#setKey').value.trim();
+  if (key) body.apiKey = key;
+  const sess = $('#setSess').value.trim();
+  if (sess) body.sessdata = sess;
+  localStorage.setItem('asrModel', $('#setAsr').value);
+  try {
+    await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    $('#settingsMask').classList.add('hidden');
+    delete $('#settingsMask').dataset.force;
+    await refreshModel();
+    toast('已保存');
+  } catch (e) {
+    toast(e.message);
+  }
+});
+
+$('#settingsMask').addEventListener('click', (e) => {
+  if (e.target.id === 'settingsMask' && !$('#settingsMask').dataset.force) $('#settingsMask').classList.add('hidden');
+});
+
+/* ---------------- 导出 ---------------- */
+
+$('#btnExport').addEventListener('click', () => {
+  window.open(`/api/courses/${state.courseId}/export`, '_blank');
+});
+
+/* ---------------- 启动 ---------------- */
+
+(async function init() {
+  initLayout();
+  const cs = $('#chatScroll');
+  cs.addEventListener('scroll', () => {
+    state.chatStick = cs.scrollHeight - cs.scrollTop - cs.clientHeight < 60;
+  });
+  try {
+    await refreshModel();
+    // 只有云端 DeepSeek 缺 Key 时才强制弹设置；本地模型不需要 Key
+    const p = providerCache;
+    if (p && p.current === 'deepseek' && !p.hasKey) setTimeout(() => openSettings(true), 600);
+  } catch {}
+  renderHome();
+})();

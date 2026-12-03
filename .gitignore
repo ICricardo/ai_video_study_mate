@@ -1,0 +1,20 @@
+# 依赖
+node_modules/
+package-lock.json.bak
+
+# 运行时数据（含 API Key、SESSDATA、课程视频，绝不能提交）
+data/
+*.mp4
+*.m4a
+*.wav
+
+# 日志与临时文件
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.vscode/
+.idea/
+*.swp

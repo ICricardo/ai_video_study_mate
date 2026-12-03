@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>伴学 · 让 AI 先看一遍课</title>
+<link rel="stylesheet" href="style.css" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📖</text></svg>" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="logo" id="logoHome" style="cursor:pointer"><b>伴学</b><span>STUDY&nbsp;MATE</span></div>
+  <div class="topbar-title" id="topTitle"></div>
+  <div class="spacer"></div>
+  <button class="btn btn-ghost btn-sm" id="btnExport" style="display:none">导出讲义</button>
+  <div class="model-wrap">
+    <button class="btn btn-ghost btn-sm model-btn" id="btnModel" title="切换模型来源">
+      <i class="mdot" id="modelDot"></i><span id="modelName">模型</span><span class="mcaret">▾</span>
+    </button>
+    <div class="model-menu hidden" id="modelMenu">
+      <div class="mm-head">模型来源</div>
+      <div class="mm-list" id="mmList"></div>
+      <div class="mm-foot" id="mmFoot"></div>
+    </div>
+  </div>
+  <button class="btn btn-ghost btn-sm" id="btnSettings">设置</button>
+</header>
+
+<!-- ============ 首页 ============ -->
+<main id="view-home" class="home">
+  <div class="hero">
+    <h1>先让 AI 把课看一遍，<br/>你听不懂的地方，它<span class="accent">随时讲清楚</span>。</h1>
+    <p>粘贴一个 B站 视频链接。AI 会先通读全片、整理出带时间戳的学习地图；你按老师的节奏看，卡住的地方随手问，它知道老师此刻在讲什么。</p>
+  </div>
+
+  <div class="ingest-card">
+    <div class="ingest-row">
+      <input id="urlInput" placeholder="粘贴 B站 视频链接 / BV号，例如 https://www.bilibili.com/video/BV1xx411c7mD" />
+      <button class="btn btn-primary" id="btnStart">开始备课</button>
+    </div>
+    <div class="ingest-opts">
+      <label>画质
+        <select id="selQuality">
+          <option value="1080">1080P（慢）</option>
+          <option value="720" selected>720P（推荐）</option>
+          <option value="480">480P（快）</option>
+          <option value="360">360P（最省流量）</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="chkNoVideo" /> 不下载视频（用B站官方播放器，更省空间）</label>
+      <label><input type="checkbox" id="chkForceAsr" /> 不用B站字幕，强制语音识别</label>
+    </div>
+    <div class="hint">
+      第一次跑需要准备两样东西：<b>模型 API Key</b>（右上角设置，推荐 DeepSeek，一节课几分钱）、<b>字幕来源</b>（B站字幕 / 语音识别 / 手动粘贴，任选其一）。
+      支持 分P 视频：链接带 <code>?p=2</code> 会自动识别。
+    </div>
+    <details style="margin-top:10px">
+      <summary style="font-size:12.5px;color:var(--muted);cursor:pointer">拿不到字幕？把字幕或文稿直接粘进来（支持 SRT / VTT / 纯文本）</summary>
+      <textarea id="pasteText" rows="5" placeholder="把 B站 字幕文件内容、或课程文稿粘贴到这里。纯文本会按顺序自动铺到时间轴上。"
+        style="width:100%;margin-top:10px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:12.5px;resize:vertical;outline:none"></textarea>
+    </details>
+  </div>
+
+  <div class="section-title">我的课</div>
+  <div id="courseList" class="course-grid"></div>
+</main>
+
+<!-- ============ 进度页 ============ -->
+<main id="view-progress" class="progress-wrap hidden">
+  <h2 id="progTitle">正在备课…</h2>
+  <div class="sub" id="progSub">AI 正在替你先看一遍这节课</div>
+  <div class="bar"><i id="progBar" style="width:0%"></i></div>
+  <div class="steps" id="progSteps"></div>
+  <div class="logbox" id="progLog"></div>
+  <div id="pasteBox" class="hidden" style="margin-top:18px">
+    <div style="font-size:12.5px;color:var(--muted);margin-bottom:8px">拿不到字幕？把字幕或文稿粘进来，我照样能备课：</div>
+    <textarea id="pasteRetry" rows="6" placeholder="SRT / VTT / 带时间戳的文本 / 纯文稿都行"
+      style="width:100%;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:12.5px;resize:vertical;outline:none"></textarea>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button class="btn btn-primary" id="btnPasteRetry">用这份文稿重新备课</button>
+      <button class="btn" id="btnBackHome">回首页</button>
+    </div>
+  </div>
+</main>
+
+<!-- ============ 学习页 ============ -->
+<main id="view-study" class="study hidden">
+  <section class="left-col">
+    <div class="player-box" id="playerBox"></div>
+    <div class="underbar">
+      <div class="ub-row">
+        <span class="t" id="timeLabel">0:00 / 0:00</span>
+        <span id="curChapterName" style="color:#9c958a;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:44%"></span>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" id="btnMark">标记此处不懂</button>
+        <button class="btn btn-sm" id="btnBack30">« 30s</button>
+      </div>
+      <div class="ub-sub" id="nowSub" title="点一下从这句重听"></div>
+    </div>
+    <div class="chapter-strip" id="chapterStrip"></div>
+    <div class="splitter splitter-h" id="splitH" title="上下拖动：调整视频与字幕的高度"><i class="grip"></i></div>
+    <div class="subs-panel" id="subsPanel">
+      <div class="subs-head"><span>字幕</span><span style="flex:1"></span><span id="subsCount"></span></div>
+      <div id="subsList"></div>
+    </div>
+  </section>
+
+  <div class="splitter splitter-v" id="splitV" title="左右拖动：调整视频区与右侧面板的宽度"><i class="grip"></i></div>
+
+  <section class="right-col">
+    <div class="tabs">
+      <button class="tab on" data-tab="outline">讲义</button>
+      <button class="tab" data-tab="chat">提问</button>
+      <button class="tab" data-tab="notes">笔记 <span class="badge" id="noteBadge">0</span></button>
+    </div>
+
+    <div class="panel on" id="panel-outline"></div>
+
+    <div class="panel chat-panel" id="panel-chat">
+      <div class="chat-scroll" id="chatScroll"></div>
+      <div class="composer-wrap">
+        <div class="quick-row">
+          <button class="quick" data-mode="explain">解释这段</button>
+          <button class="quick" data-mode="example">举个例子</button>
+          <button class="quick" data-mode="why">为什么是这样</button>
+          <button class="quick" data-mode="draw">画张图</button>
+          <button class="quick" data-mode="relate">和前面什么关系</button>
+          <button class="quick" data-mode="quiz">考考我</button>
+        </div>
+        <div class="ctx-line">
+          <span id="ctxChip" class="chip chip-line">此刻 0:00</span>
+          <span id="ctxChapter"></span>
+          <span style="flex:1"></span>
+          <button id="btnClearChat" class="btn btn-ghost btn-sm" style="padding:2px 6px;font-size:11px">清空对话</button>
+        </div>
+        <div class="composer">
+          <textarea id="askInput" rows="1" placeholder="哪里没听懂？直接说，比如「他为什么要把这一步放到后面」"></textarea>
+          <button class="send" id="btnSend" title="发送">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" id="panel-notes"></div>
+  </section>
+</main>
+
+<!-- ============ 设置弹窗 ============ -->
+<div class="mask hidden" id="settingsMask">
+  <div class="modal">
+    <h3>模型设置</h3>
+    <div class="desc">用一个兼容 OpenAI 接口的模型服务。推荐 DeepSeek：<code>https://api.deepseek.com</code>，模型 <code>deepseek-chat</code>，一节课几分钱。Key 只存在你本机的 <code>data/settings.json</code>。</div>
+    <div class="presets">
+      <button class="preset" data-base="https://api.deepseek.com" data-model="deepseek-chat">DeepSeek</button>
+      <button class="preset" data-base="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-plus">通义千问</button>
+      <button class="preset" data-base="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4-plus">智谱 GLM</button>
+      <button class="preset" data-base="https://api.moonshot.cn/v1" data-model="moonshot-v1-32k">Kimi</button>
+      <button class="preset" data-base="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI</button>
+      <button class="preset" data-base="http://127.0.0.1:11434/v1" data-model="qwen2.5:7b-instruct">本地 Ollama</button>
+    </div>
+    <div class="field"><label>接口地址 Base URL</label><input id="setBase" placeholder="https://api.deepseek.com" /></div>
+    <div class="field"><label>API Key</label><input id="setKey" type="password" placeholder="sk-..." /></div>
+    <div class="field"><label>模型名</label><input id="setModel" placeholder="deepseek-chat" /></div>
+    <div class="field">
+      <label>B站 SESSDATA（可选，填了就能直接用 B站 自带字幕，省掉语音识别）</label>
+      <input id="setSess" type="password" placeholder="浏览器登录 B站 后，从 Cookie 里复制 SESSDATA 的值" />
+    </div>
+    <div class="field"><label>语音识别模型（没填 SESSDATA 时才会用到）</label>
+      <select id="setAsr">
+        <option value="tiny">tiny · 最快，准确率低</option>
+        <option value="base">base · 快</option>
+        <option value="small" selected>small · 推荐</option>
+        <option value="medium">medium · 准，很慢</option>
+      </select>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="btnCancelSet">取消</button>
+      <button class="btn btn-primary" id="btnSaveSet">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<div class="lightbox hidden" id="lightbox"><div class="lightbox-inner" id="lightboxInner"></div></div>
+
+<script src="vendor/mermaid.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
