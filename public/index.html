@@ -24,6 +24,7 @@
       <div class="mm-foot" id="mmFoot"></div>
     </div>
   </div>
+  <button class="btn btn-ghost btn-sm" id="btnManuals">手册库</button>
   <button class="btn btn-ghost btn-sm" id="btnSettings">设置</button>
 </header>
 
@@ -146,6 +147,37 @@
     <div class="panel" id="panel-notes"></div>
   </section>
 </main>
+
+<!-- ============ 手册库弹窗 ============ -->
+<div class="mask hidden" id="manualsMask">
+  <div class="modal manual-modal">
+    <h3>手册库</h3>
+    <div class="desc">把芯片手册、参考手册丢进来。提问时系统会先从手册里找出相关几页，连同讲义一起给模型；回答会标注出处。文件只存在本机，不上传。</div>
+    <div class="manual-status" id="manualStatus">正在检查本地嵌入模型…</div>
+
+    <div class="manual-import">
+      <input type="file" id="manualFile" accept="application/pdf,.pdf" />
+      <button class="btn btn-primary" id="btnManualUpload">上传 PDF</button>
+    </div>
+    <div class="manual-import">
+      <input id="manualPath" placeholder="也可以粘贴本地路径，例如 D:\资料\STM32参考手册.pdf" />
+      <button class="btn" id="btnManualPath">从路径导入</button>
+    </div>
+
+    <div class="manual-progress hidden" id="manualProgress">
+      <div class="mp-top"><span id="mpStep">导入中…</span><span id="mpPct">0%</span></div>
+      <div class="bar"><i id="mpBar" style="width:0%"></i></div>
+      <div class="mp-log" id="mpLog"></div>
+    </div>
+
+    <div class="manual-head"><span>已导入手册</span><span id="manualCount"></span></div>
+    <div class="manual-list" id="manualList"></div>
+
+    <div class="modal-foot">
+      <button class="btn btn-primary" id="btnCloseManuals">完成</button>
+    </div>
+  </div>
+</div>
 
 <!-- ============ 设置弹窗 ============ -->
 <div class="mask hidden" id="settingsMask">

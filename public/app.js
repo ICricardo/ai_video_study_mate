@@ -596,7 +596,10 @@ function msgHtml(m, i) {
   if (m.role === 'user') {
     return `<div class="msg user"><div class="who">${esc(m.at || '')}</div><div class="bubble">${esc(m.content)}</div></div>`;
   }
-  return `<div class="msg ai" data-i="${i}"><div class="who"><span class="chip">助教</span>${m.at ? `<span>${esc(m.at)}</span>` : ''}</div><div class="bubble">${md(m.content)}</div></div>`;
+  const src = m.sources && m.sources.length
+    ? `<div class="sources-line"><b>参考手册</b>：${m.sources.map((s) => `《${esc(s.manual)}》p.${s.page}`).join(' · ')}</div>`
+    : '';
+  return `<div class="msg ai" data-i="${i}"><div class="who"><span class="chip">助教</span>${m.at ? `<span>${esc(m.at)}</span>` : ''}</div><div class="bubble">${md(m.content)}${src}</div></div>`;
 }
 
 function saveChat() {
@@ -643,6 +646,7 @@ $('#askInput').addEventListener('input', (e) => {
 async function ask(question, mode) {
   if (state.streaming) return toast('等这次回答说完');
   state.streaming = true;
+  state.lastSources = null;
   setTab('chat');
   $('#btnSend').disabled = true;
   $('#askInput').value = '';
@@ -701,6 +705,8 @@ async function ask(question, mode) {
         if (d.type === 'delta') {
           acc += d.text;
           if (!raf) raf = requestAnimationFrame(paint);
+        } else if (d.type === 'sources') {
+          state.lastSources = d.sources;
         } else if (d.type === 'error') {
           throw new Error(d.message);
         }
@@ -713,7 +719,7 @@ async function ask(question, mode) {
   }
 
   if (raf) cancelAnimationFrame(raf);
-  state.history.push({ role: 'assistant', content: acc, at: ctxLabel });
+  state.history.push({ role: 'assistant', content: acc, at: ctxLabel, sources: state.lastSources || null });
   saveChat();
   renderChat();
   state.streaming = false;
@@ -1013,6 +1019,102 @@ $('#btnModel').addEventListener('click', (e) => {
 
 $('#modelMenu').addEventListener('click', (e) => e.stopPropagation());
 document.addEventListener('click', hideModelMenu);
+
+/* ---------------- 手册库 ---------------- */
+
+let manualES = null;
+
+function openManuals() {
+  $('#manualsMask').classList.remove('hidden');
+  refreshManuals();
+}
+
+async function refreshManuals() {
+  try {
+    const [st, list] = await Promise.all([
+      api('/api/manuals/status'),
+      api('/api/manuals'),
+    ]);
+    const el = $('#manualStatus');
+    el.classList.toggle('bad', !st.ready);
+    el.textContent = st.ready
+      ? `本地嵌入模型 ${st.model} 已就绪 · 已索引 ${st.docs} 本手册 / ${st.chunks.toLocaleString()} 段`
+      : `本地嵌入模型 ${st.model} 未安装，请先执行 ollama pull ${st.model}`;
+
+    $('#manualCount').textContent = `${list.length} 本`;
+    $('#manualList').innerHTML = list.length
+      ? list.map((m) => `
+        <div class="manual-item">
+          <i class="mi-dot ${m.status}"></i>
+          <span class="mi-name" title="${esc(m.name)}">${esc(m.name)}</span>
+          <span class="mi-meta">${m.status === 'done'
+            ? `${m.pages} 页 · ${m.chunks} 段`
+            : m.status === 'running' ? '导入中…' : esc(m.error || '失败')}</span>
+          ${m.status === 'done' ? `<button class="btn btn-ghost btn-sm" data-del="${m.id}">删除</button>` : ''}
+        </div>`).join('')
+      : '<div class="empty" style="padding:16px">还没有手册，上传一本 PDF 试试</div>';
+
+    $$('#manualList [data-del]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        await api('/api/manuals/' + b.dataset.del, { method: 'DELETE' });
+        toast('已删除');
+        refreshManuals();
+      } catch (e) { toast(e.message); }
+    }));
+  } catch (e) { toast(e.message); }
+}
+
+function watchManualJob(jobId) {
+  if (!jobId) return;
+  $('#manualProgress').classList.remove('hidden');
+  if (manualES) manualES.close();
+  manualES = new EventSource(`/api/manual-jobs/${jobId}/events`);
+  manualES.onmessage = (e) => {
+    const d = JSON.parse(e.data);
+    $('#mpStep').textContent = d.step || '导入中…';
+    $('#mpPct').textContent = (d.pct || 0) + '%';
+    $('#mpBar').style.width = (d.pct || 0) + '%';
+    $('#mpLog').innerHTML = (d.logs || []).map(esc).join('<br>');
+    if (d.status === 'done' || d.status === 'error') {
+      manualES.close();
+      manualES = null;
+      toast(d.status === 'done' ? '手册导入完成' : (d.error || '导入失败'));
+      refreshManuals();
+    }
+  };
+}
+
+$('#btnManuals').addEventListener('click', openManuals);
+$('#btnCloseManuals').addEventListener('click', () => $('#manualsMask').classList.add('hidden'));
+$('#manualsMask').addEventListener('click', (e) => {
+  if (e.target.id === 'manualsMask') $('#manualsMask').classList.add('hidden');
+});
+
+$('#btnManualUpload').addEventListener('click', async () => {
+  const f = $('#manualFile').files[0];
+  if (!f) return toast('先选一个 PDF 文件');
+  const fd = new FormData();
+  fd.append('file', f);
+  try {
+    const r = await api('/api/manuals/upload', { method: 'POST', body: fd });
+    if (r.duplicate) toast('这本手册已经导入过了');
+    watchManualJob(r.jobId);
+  } catch (e) { toast(e.message); }
+});
+
+$('#btnManualPath').addEventListener('click', async () => {
+  const p = $('#manualPath').value.trim();
+  if (!p) return toast('先粘贴本地 PDF 路径');
+  try {
+    const r = await api('/api/manuals/import-path', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: p }),
+    });
+    if (r.duplicate) toast('这本手册已经导入过了');
+    watchManualJob(r.jobId);
+  } catch (e) { toast(e.message); }
+});
 
 /* ---------------- 设置 ---------------- */
 

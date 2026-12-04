@@ -1,25 +1,15 @@
 {
-  "name": "ai-video-study-mate",
+  "name": "studymate",
   "version": "1.0.0",
   "private": true,
-  "description": "让 AI 先看一遍课，你听不懂的地方它随时讲清楚 · AI-powered study companion for Bilibili lectures",
+  "description": "伴学 · 让 AI 先看一遍课，你听不懂的地方它随时讲清楚",
   "type": "commonjs",
-  "keywords": [
-    "bilibili",
-    "ai",
-    "study",
-    "llm",
-    "subtitle",
-    "whisper",
-    "ollama",
-    "deepseek"
-  ],
-  "license": "MIT",
   "scripts": {
-    "start": "node server/index.js",
-    "dev": "node server/index.js"
+    "start": "node server/index.js"
   },
   "dependencies": {
-    "express": "^4.19.2"
+    "express": "^4.19.2",
+    "multer": "^2.5.0",
+    "pdf-parse": "^1.1.1"
   }
 }

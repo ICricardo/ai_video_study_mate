@@ -2,8 +2,10 @@ const express = require('express');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const multer = require('multer');
 
 const store = require('./store');
+const manuals = require('./manuals');
 const { ingest, createJob, jobs, buildAskContext, buildOverviewContext, fmtTime } = require('./pipeline');
 const { chatStream } = require('./llm');
 const { status } = require('./py');
@@ -61,6 +63,65 @@ app.post('/api/settings', (req, res) => {
   if (!patch.sessdata || patch.sessdata === '已保存') delete patch.sessdata;
   const next = store.writeSettings(patch);
   res.json({ ok: true, model: next.model, baseUrl: next.baseUrl, provider: next.provider, hasKey: !!next.apiKey });
+});
+
+/* ---------- 手册库（本地 PDF + bge-m3 检索） ---------- */
+
+const manualStorage = multer.diskStorage({
+  destination: manuals.UPLOAD_DIR,
+  filename: (req, file, cb) => {
+    const safe = path.basename(file.originalname).replace(/[^\w\u4e00-\u9fa5.（）()\- ]/g, '_');
+    cb(null, Date.now() + '-' + safe);
+  },
+});
+const manualUpload = multer({ storage: manualStorage, limits: { fileSize: 200 * 1024 * 1024 } });
+
+app.get('/api/manuals/status', async (req, res) => {
+  res.json(await manuals.engineStatus());
+});
+
+app.get('/api/manuals', (req, res) => {
+  res.json(manuals.list());
+});
+
+app.post('/api/manuals/import-path', (req, res) => {
+  try {
+    const { path: p, name } = req.body || {};
+    res.json(manuals.addFromPath(p, name));
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.post('/api/manuals/upload', manualUpload.single('file'), (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: '没有收到文件' });
+    res.json(manuals.addFromPath(req.file.path, req.file.originalname));
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.get('/api/manual-jobs/:id/events', (req, res) => {
+  const job = manuals.getJob(req.params.id);
+  if (!job) return res.status(404).end();
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders();
+
+  const send = () => res.write(`data: ${JSON.stringify({
+    step: job.step, pct: job.pct, message: job.message,
+    status: job.status, error: job.error, logs: job.logs.slice(-8),
+  })}\n\n`);
+  send();
+  job.subs.add(res);
+  if (job.status !== 'running') setTimeout(() => res.end(), 100);
+  req.on('close', () => job.subs.delete(res));
+});
+
+app.delete('/api/manuals/:id', (req, res) => {
+  res.json({ ok: manuals.remove(req.params.id) });
 });
 
 /* ---------- 模型切换 ---------- */
@@ -209,6 +270,21 @@ app.post('/api/ask', async (req, res) => {
       question,
     });
 
+  // 手册库：检索到的片段作为补充材料注入，讲义优先级更高
+  let hits = [];
+  try {
+    hits = await manuals.search(`${question || ''} ${ctx.chapter.title}`, 5);
+  } catch {}
+  if (hits.length) {
+    const block = hits.map((h, i) =>
+      `[${i + 1}] 《${h.manual}》第 ${h.page} 页：\n${h.text}`
+    ).join('\n\n');
+    ctx.system += `\n\n【随书手册片段（本地检索，仅供参考）】\n${block}\n\n` +
+      `使用规则：老师讲义和视频原话优先；手册只在讲细节（寄存器、时序、外设配置）时补充。` +
+      `如果手册与讲义冲突，明确说「手册上写的是…，但老师这里讲的是…」。` +
+      `引用手册时必须在句末标注 [手册名 p.页码]，不要编造手册里没有的内容。`;
+  }
+
   const messages = [{ role: 'system', content: ctx.system }];
   for (const h of history.slice(-6)) {
     if (h.role && h.content) messages.push({ role: h.role, content: h.content });
@@ -222,6 +298,9 @@ app.post('/api/ask', async (req, res) => {
 
   const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
   send({ type: 'context', chapter: ctx.chapter.title, chapterId: ctx.chapter.id, time: fmtTime(t) });
+  if (hits.length) {
+    send({ type: 'sources', sources: hits.map((h) => ({ manual: h.manual, page: h.page, score: h.score })) });
+  }
 
   try {
     const full = await chatStream({
