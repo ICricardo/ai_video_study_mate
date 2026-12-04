@@ -207,6 +207,14 @@
     <div class="field"><label>接口地址 Base URL</label><input id="setBase" placeholder="https://api.deepseek.com" /></div>
     <div class="field"><label>API Key</label><input id="setKey" type="password" placeholder="sk-..." /></div>
     <div class="field"><label>模型名</label><input id="setModel" placeholder="deepseek-chat" /></div>
+    <div class="field local-model-field" id="localModelField">
+      <label>
+        本机 Ollama 已部署的模型
+        <button type="button" class="btn btn-ghost btn-sm" id="btnRefreshLocalModels" title="从本机 Ollama 重新拉取模型列表" style="margin-left:6px;padding:1px 8px">刷新</button>
+      </label>
+      <select id="setLocalModel"><option value="">读取中…</option></select>
+      <div class="hint" id="localModelHint">选中后自动填入上面的模型名；切到云端来源时这一栏会隐藏。</div>
+    </div>
     <div class="field">
       <label>B站 SESSDATA（可选，填了就能直接用 B站 自带字幕，省掉语音识别）</label>
       <input id="setSess" type="password" placeholder="浏览器登录 B站 后，从 Cookie 里复制 SESSDATA 的值" />

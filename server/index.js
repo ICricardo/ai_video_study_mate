@@ -175,6 +175,20 @@ app.post('/api/provider', (req, res) => {
   res.json({ ok: true, current: next.provider, model: next.model, baseUrl: next.baseUrl, hasKey: !!next.apiKey });
 });
 
+/** 拉取本机 Ollama 已部署的模型名，供设置弹窗与模型菜单下拉使用 */
+app.get('/api/ollama/models', async (req, res) => {
+  const local = await probeOllama();
+  res.json(local);
+});
+
+/** 只切换本地 Ollama 使用的模型名（保持 provider=ollama，不动其它档案） */
+app.post('/api/model', (req, res) => {
+  const model = String(req.body?.model || '').trim();
+  if (!model) return res.status(400).json({ error: '模型名不能为空' });
+  const next = store.writeSettings({ provider: 'ollama', model });
+  res.json({ ok: true, current: next.provider, model: next.model });
+});
+
 /* ---------- 课程列表 ---------- */
 
 app.get('/api/courses', (req, res) => {

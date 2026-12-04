@@ -1099,12 +1099,16 @@ const MODEL_ICONS = { deepseek: '☁', ollama: '▣', custom: '⚙' };
 const MODEL_SHORT = { deepseek: 'DeepSeek', ollama: '本地 Qwen', custom: '自定义' };
 
 let providerCache = null;
+let openLocalModels = false;
 
 async function refreshModel() {
   try {
     const p = await api('/api/providers');
     providerCache = p;
-    $('#modelName').textContent = MODEL_SHORT[p.current] || p.model || '模型';
+    // 顶栏：本地来源直接显示当前模型名，其它来源显示来源名
+    $('#modelName').textContent = p.current === 'ollama'
+      ? (p.model || '本地 Qwen')
+      : (MODEL_SHORT[p.current] || p.model || '模型');
 
     const dot = $('#modelDot');
     let cls = 'mdot';
@@ -1130,7 +1134,7 @@ function renderModelMenu(p) {
     if (it.id === 'ollama') {
       if (p.local.online) {
         const has = p.local.models.length > 0;
-        stateText = has ? `已就绪 · ${p.local.models.join(' / ')}` : '服务在线，但还没拉取模型';
+        stateText = has ? `已就绪 · ${p.local.models.length} 个模型，点开选择` : '服务在线，但还没拉取到模型';
         stateCls = has ? 'ok' : 'bad';
       } else {
         stateText = '未运行 · 打开 Ollama 后自动可用';
@@ -1143,19 +1147,61 @@ function renderModelMenu(p) {
       stateText = it.baseUrl ? it.baseUrl : '未配置，去设置里填';
       stateCls = it.baseUrl ? 'ok' : 'bad';
     }
-    return `<button class="mm-item ${it.id === p.current ? 'on' : ''}" data-id="${it.id}">
-      <span class="mm-ico">${MODEL_ICONS[it.id] || '·'}</span>
-      <span class="mm-body">
-        <span class="mm-title">${it.name}<span class="tag">${it.tag}</span></span>
-        <span class="mm-desc">${it.desc}</span>
-        <span class="mm-state ${stateCls}">${stateText}</span>
-      </span>
-      <span class="mm-check">✓</span>
-    </button>`;
+    const sub = it.id === 'ollama' && openLocalModels
+      ? `<div class="mm-sublist">${p.local.models.length
+          ? p.local.models.map((m) => `<button class="mm-sub ${m === p.model ? 'on' : ''}" data-model="${esc(m)}">${esc(m)}</button>`).join('')
+          : '<div class="mm-sub-empty">未拉取到模型，请确认 Ollama 已启动</div>'}</div>`
+      : '';
+    return `<div class="mm-group">
+      <button class="mm-item ${it.id === p.current ? 'on' : ''}" data-id="${it.id}">
+        <span class="mm-ico">${MODEL_ICONS[it.id] || '·'}</span>
+        <span class="mm-body">
+          <span class="mm-title">${it.name}<span class="tag">${it.tag}</span></span>
+          <span class="mm-desc">${it.desc}</span>
+          <span class="mm-state ${stateCls}">${stateText}</span>
+        </span>
+        ${it.id === 'ollama' ? `<span class="mm-caret">${openLocalModels ? '▴' : '▾'}</span>` : `<span class="mm-check">✓</span>`}
+      </button>
+      ${sub}
+    </div>`;
   }).join('');
 
   $$('.mm-item', $('#mmList')).forEach((b) => {
-    b.addEventListener('click', () => switchProvider(b.dataset.id));
+    b.addEventListener('click', () => {
+      if (b.dataset.id === 'ollama') {
+        // 点本地 Qwen：先切过去，再展开模型子列表供选择
+        if (providerCache && providerCache.current !== 'ollama') {
+          api('/api/provider', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: 'ollama' }),
+          }).then(() => { openLocalModels = true; refreshModel(); }).catch((e) => toast(e.message));
+        } else {
+          openLocalModels = !openLocalModels;
+          refreshModel();
+        }
+      } else {
+        openLocalModels = false;
+        switchProvider(b.dataset.id);
+      }
+    });
+  });
+
+  $$('.mm-sub[data-model]', $('#mmList')).forEach((b) => {
+    b.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      try {
+        await api('/api/model', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: b.dataset.model }),
+        });
+        openLocalModels = false;
+        hideModelMenu();
+        await refreshModel();
+        toast(`已切换到 ${b.dataset.model}`);
+      } catch (e2) {
+        toast(e2.message);
+      }
+    });
   });
 
   const cur = p.providers.find((x) => x.id === p.current);
@@ -1191,7 +1237,7 @@ $('#btnModel').addEventListener('click', (e) => {
   e.stopPropagation();
   const menu = $('#modelMenu');
   const willOpen = menu.classList.contains('hidden');
-  if (willOpen) refreshModel();
+  if (willOpen) { openLocalModels = false; refreshModel(); }
   menu.classList.toggle('hidden', !willOpen);
 });
 
@@ -1296,6 +1342,34 @@ $('#btnManualPath').addEventListener('click', async () => {
 
 /* ---------------- 设置 ---------------- */
 
+/** 从本机 Ollama 拉取模型列表，填入设置弹窗下拉；silent 时不弹错误提示 */
+async function loadLocalModels(silent) {
+  const sel = $('#setLocalModel');
+  sel.innerHTML = '<option value="">读取中…</option>';
+  try {
+    const local = await api('/api/ollama/models');
+    if (!local.online || !local.models.length) {
+      sel.innerHTML = '<option value="">未拉取到模型</option>';
+      if (!silent) toast(local.online ? 'Ollama 在线但还没有模型' : '本机 Ollama 未运行，请先启动 Ollama');
+      return;
+    }
+    const cur = $('#setModel').value.trim();
+    sel.innerHTML = local.models.map((m) =>
+      `<option value="${esc(m)}"${m === cur ? ' selected' : ''}>${esc(m)}</option>`).join('');
+  } catch (e) {
+    sel.innerHTML = '<option value="">读取失败</option>';
+    if (!silent) toast('拉取本地模型失败：' + e.message);
+  }
+}
+
+/** 根据 Base URL 判断是否为本地 Ollama，决定是否显示本地模型下拉 */
+function syncLocalModelField() {
+  const base = $('#setBase').value.trim();
+  const isLocal = /(127\.0\.0\.1|localhost|0\.0\.0\.0):11434/i.test(base);
+  $('#localModelField').style.display = isLocal ? '' : 'none';
+  return isLocal;
+}
+
 function openSettings(force) {
   $('#settingsMask').classList.remove('hidden');
   api('/api/settings').then((s) => {
@@ -1306,15 +1380,22 @@ function openSettings(force) {
     $('#setSess').value = '';
     $('#setSess').placeholder = s.hasSess ? '已保存（留空则不修改）' : '浏览器登录 B站 后，从 Cookie 里复制 SESSDATA';
     $('#setAsr').value = localStorage.getItem('asrModel') || 'small';
+    if (syncLocalModelField()) loadLocalModels(true);
   });
   if (force) $('#settingsMask').dataset.force = '1';
 }
 
 $('#btnSettings').addEventListener('click', () => openSettings(false));
 $('#btnCancelSet').addEventListener('click', () => $('#settingsMask').classList.add('hidden'));
+$('#btnRefreshLocalModels').addEventListener('click', () => loadLocalModels(false));
+$('#setBase').addEventListener('input', () => { if (syncLocalModelField()) loadLocalModels(true); });
+$('#setLocalModel').addEventListener('change', (e) => {
+  if (e.target.value) $('#setModel').value = e.target.value;
+});
 $$('.preset').forEach((p) => p.addEventListener('click', () => {
   $('#setBase').value = p.dataset.base;
   $('#setModel').value = p.dataset.model;
+  if (syncLocalModelField()) loadLocalModels(false);
 }));
 
 $('#btnSaveSet').addEventListener('click', async () => {
