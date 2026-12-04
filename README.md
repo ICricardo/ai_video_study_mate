@@ -1,6 +1,6 @@
 <div align="center">
 
-# 伴学 · AI Video Study Mate
+# AiMate · AI Video Study Mate
 
 **让 AI 先把课看一遍，你听不懂的地方它随时讲清楚**
 
@@ -87,6 +87,19 @@ npm start
 打开 <http://localhost:5178>。
 
 Windows 用户也可以直接双击 `start.bat`（会自动装依赖并打开浏览器）。
+
+### 桌面客户端（Windows）
+
+发布页提供单文件 `AiMate.exe`，双击即用：它会自己拉起本地服务并打开内嵌窗口，不用先开命令行、不用管 5178 端口。课程、笔记、手册索引和设置放在 `%APPDATA%\AiMate\data\`，升级 exe 不会丢。
+
+自己打包：
+
+```bash
+npm install
+npm run dist
+```
+
+产物在 `dist/AiMate.exe`。关闭窗口后进系统托盘，右键托盘图标可以彻底退出。
 
 ### 配置模型
 
@@ -324,7 +337,7 @@ pip install faster-whisper
 
 ## Chrome 新标签页
 
-`extension/` 下是一个 MV3 扩展，把伴学做成新标签页——打开浏览器就是学习界面。
+`extension/` 下是一个 MV3 扩展，把 AiMate 做成新标签页——打开浏览器就是学习界面。
 
 安装：`chrome://extensions` → 开启开发者模式 → 加载已解压的扩展程序 → 选 `extension/` 目录。
 

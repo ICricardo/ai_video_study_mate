@@ -70,5 +70,5 @@ module.exports = {
   anyPython,
   runPy,
   status: () => ({ ytdlp: ytdlpBin(), asr: asrBin(), python: anyPython() }),
-  PY_DIR: path.join(__dirname, '..', 'python'),
+  PY_DIR: process.env.STUDYMATE_PY_DIR || path.join(__dirname, '..', 'python'),
 };

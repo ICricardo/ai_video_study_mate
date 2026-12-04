@@ -4,6 +4,8 @@ package-lock.json.bak
 
 # 运行时数据（含 API Key、SESSDATA、课程视频，绝不能提交）
 data/
+dist/
+dist-final/
 *.mp4
 *.m4a
 *.wav

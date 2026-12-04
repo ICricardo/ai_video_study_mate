@@ -1,4 +1,4 @@
-/* 伴学 · 前端 */
+/* AiMate · 前端 */
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 

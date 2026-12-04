@@ -2,7 +2,8 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const DATA = path.join(ROOT, 'data');
+// 桌面客户端把数据放到 %APPDATA%\AiMate\data，源码模式仍用项目里的 data/
+const DATA = process.env.AIMATE_DATA_DIR || path.join(ROOT, 'data');
 const SETTINGS_FILE = path.join(DATA, 'settings.json');
 
 function ensureDir(p) {
@@ -113,8 +114,9 @@ function writeJSON(file, obj) {
 function listCourses() {
   const out = [];
   for (const name of fs.readdirSync(DATA)) {
+    if (name === 'manuals') continue; // 手册库的 meta.json 是数组，不是课程
     const meta = readJSON(path.join(DATA, name, 'meta.json'));
-    if (!meta) continue;
+    if (!meta || !meta.id) continue;
     const outline = readJSON(path.join(DATA, name, 'outline.json'));
     const notes = readJSON(path.join(DATA, name, 'notes.json'), []);
     out.push({

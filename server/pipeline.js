@@ -102,7 +102,8 @@ function runAsr(audioPath, outPath, model, onProgress) {
     if (!bin) {
       return reject(new Error('没有找到装了 faster-whisper 的 Python。请在命令行运行：pip install faster-whisper "av<19"'));
     }
-    const args = [path.join(__dirname, '..', 'python', 'asr.py'), '--audio', audioPath, '--out', outPath, '--model', model, '--lang', 'zh'];
+    const pyDir = process.env.STUDYMATE_PY_DIR || path.join(__dirname, '..', 'python');
+    const args = [path.join(pyDir, 'asr.py'), '--audio', audioPath, '--out', outPath, '--model', model, '--lang', 'zh'];
     const child = spawn(bin, args, {
       windowsHide: true,
       env: { ...process.env, HF_ENDPOINT: 'https://hf-mirror.com', HF_HUB_DISABLE_XET: '1', PYTHONIOENCODING: 'utf-8' },

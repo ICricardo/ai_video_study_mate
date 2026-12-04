@@ -1,15 +1,59 @@
 {
-  "name": "studymate",
+  "name": "aimate",
   "version": "1.0.0",
   "private": true,
-  "description": "伴学 · 让 AI 先看一遍课，你听不懂的地方它随时讲清楚",
+  "description": "AiMate · 让 AI 先看一遍课，你听不懂的地方它随时讲清楚",
+  "main": "electron/main.js",
   "type": "commonjs",
   "scripts": {
-    "start": "node server/index.js"
+    "start": "node server/index.js",
+    "electron": "electron electron/main.js",
+    "dist": "electron-builder --win portable --x64",
+    "dist:dir": "electron-builder --win dir --x64"
   },
   "dependencies": {
     "express": "^4.19.2",
     "multer": "^2.5.0",
     "pdf-parse": "^1.1.1"
+  },
+  "build": {
+    "appId": "com.aimate.desktop",
+    "productName": "AiMate",
+    "copyright": "Copyright © 2026 AiMate",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "server/**/*",
+      "public/**/*",
+      "electron/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "python",
+        "to": "python"
+      }
+    ],
+    "win": {
+      "icon": "assets/aimate.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "AiMate.exe"
+    },
+    "asar": false
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
   }
 }

@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "伴学 · StudyMate",
+  "name": "AiMate · AI 伴学",
   "version": "1.0.0",
-  "description": "新标签页就是伴学：跟着老师的课走，卡住的地方随时问 AI。",
+  "description": "新标签页就是 AiMate：跟着老师的课走，卡住的地方随时问 AI。",
   "chrome_url_overrides": { "newtab": "newtab.html" },
   "action": {
-    "default_title": "打开伴学",
+    "default_title": "打开 AiMate",
     "default_icon": {
       "16": "icons/16.png",
       "32": "icons/32.png",

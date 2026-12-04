@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>AiMate</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    color: #f7f3ec;
+    background: #1a1d22;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+  }
+  .bg {
+    position: fixed;
+    inset: -40px;
+    background: url("../assets/cover.jpg") center 28% / cover no-repeat;
+    filter: blur(14px) brightness(.42) saturate(.9);
+    transform: scale(1.06);
+  }
+  .veil {
+    position: fixed;
+    inset: 0;
+    background: linear-gradient(160deg, rgba(10,18,25,.55), rgba(16,12,20,.78));
+  }
+  .card {
+    position: relative;
+    width: min(440px, 82vw);
+    padding: 34px 32px 30px;
+    border-radius: 22px;
+    background: rgba(20, 24, 29, .62);
+    border: 1px solid rgba(255,255,255,.12);
+    box-shadow: 0 26px 80px rgba(0,0,0,.45);
+    backdrop-filter: blur(20px);
+    text-align: center;
+  }
+  .mark {
+    width: 76px;
+    height: 76px;
+    margin: 0 auto 18px;
+    border-radius: 20px;
+    overflow: hidden;
+    box-shadow: 0 10px 30px rgba(0,0,0,.4);
+  }
+  .mark img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  h1 { margin: 0 0 8px; font-size: 28px; letter-spacing: .5px; font-weight: 650; }
+  p { margin: 0; font-size: 13px; color: rgba(247,243,236,.7); }
+  .bar {
+    margin-top: 22px;
+    height: 3px;
+    border-radius: 3px;
+    background: rgba(255,255,255,.14);
+    overflow: hidden;
+  }
+  .bar i {
+    display: block;
+    height: 100%;
+    width: 38%;
+    border-radius: 3px;
+    background: linear-gradient(90deg, #9ec7c0, #e8c1ae);
+    animation: slide 1.4s ease-in-out infinite;
+  }
+  @keyframes slide {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(370%); }
+  }
+</style>
+</head>
+<body>
+  <div class="bg"></div>
+  <div class="veil"></div>
+  <div class="card">
+    <div class="mark"><img src="../assets/icon-128.png" alt="AiMate" /></div>
+    <h1>AiMate</h1>
+    <p>正在准备本地服务，马上就好…</p>
+    <div class="bar"><i></i></div>
+  </div>
+</body>
+</html>

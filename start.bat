@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-cd /d "%~dp0"
+cd /d "%~dp0studymate"
 
 if not exist node_modules (
   echo Installing dependencies...
@@ -8,7 +8,7 @@ if not exist node_modules (
 )
 
 echo.
-echo   StudyMate  ->  http://localhost:5178
+echo   AiMate  ->  http://localhost:5178
 echo   Close this window to stop.
 echo.
 start "" "http://localhost:5178"
