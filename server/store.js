@@ -119,6 +119,9 @@ function listCourses() {
     if (!meta || !meta.id) continue;
     const outline = readJSON(path.join(DATA, name, 'outline.json'));
     const notes = readJSON(path.join(DATA, name, 'notes.json'), []);
+    const videoPath = meta.videoPath || path.join(DATA, name, 'video.mp4');
+    let videoSize = 0;
+    try { if (fs.existsSync(videoPath)) videoSize = fs.statSync(videoPath).size; } catch {}
     out.push({
       id: meta.id,
       title: meta.title,
@@ -127,7 +130,8 @@ function listCourses() {
       cover: meta.cover,
       source: meta.source,
       createdAt: meta.createdAt,
-      hasVideo: fs.existsSync(path.join(DATA, name, 'video.mp4')),
+      hasVideo: videoSize > 0,
+      videoSize,
       hasTranscript: fs.existsSync(path.join(DATA, name, 'transcript.json')),
       hasOutline: !!outline,
       chapterCount: outline ? outline.chapters.length : 0,

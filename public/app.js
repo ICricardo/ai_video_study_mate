@@ -25,6 +25,13 @@ function esc(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+function fmtSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(n >= 100 * 1024 * 1024 ? 0 : 1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
 let toastTimer;
 function toast(msg) {
   const el = $('#toast');
@@ -63,7 +70,7 @@ async function renderHome() {
     return;
   }
   box.innerHTML = list.map((c) => `
-    <button class="course-card" data-id="${c.id}">
+    <div class="course-card" data-id="${c.id}" role="button" tabindex="0">
       ${c.cover ? `<img class="course-cover" src="${esc(c.cover)}" referrerpolicy="no-referrer" />` : `<div class="course-cover"></div>`}
       <div class="course-info">
         <h3>${esc(c.title)}</h3>
@@ -72,14 +79,42 @@ async function renderHome() {
           <span>·</span>
           <span>${fmt(c.duration)}</span>
           ${c.noteCount ? `<span>·</span><span>${c.noteCount} 条笔记</span>` : ''}
+          ${c.hasVideo ? `<span class="chip chip-line" title="视频已下载到本机">已下载 ${fmtSize(c.videoSize)}</span>` : '<span class="chip chip-line">在线播放</span>'}
           ${c.status === 'processing' ? '<span class="chip chip-warm">备课中</span>' : ''}
           ${c.status === 'failed' ? '<span class="chip chip-warm">失败</span>' : ''}
         </div>
         ${c.progress ? `<div class="progress-line"><i style="width:${c.progress}%"></i></div>` : ''}
       </div>
-    </button>`).join('');
+      ${c.hasVideo ? `<button class="video-del" data-del-video="${esc(c.id)}" title="删除已下载的视频（讲义、字幕和笔记会保留）">×</button>` : ''}
+    </div>`).join('');
 
-  $$('.course-card', box).forEach((el) => el.addEventListener('click', () => openCourse(el.dataset.id)));
+  $$('.course-card', box).forEach((el) => {
+    el.addEventListener('click', () => openCourse(el.dataset.id));
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCourse(el.dataset.id); }
+    });
+  });
+  $$('[data-del-video]', box).forEach((btn) => btn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    await deleteVideo(btn.dataset.delVideo, false);
+  }));
+}
+
+async function deleteVideo(id, fromStudy) {
+  if (!confirm('删除这节课已下载的视频？\n\n讲义、字幕、笔记都会保留；之后会自动改用 B站在线播放器。视频文件不可恢复。')) return;
+  try {
+    const r = await api(`/api/courses/${encodeURIComponent(id)}/video`, { method: 'DELETE' });
+    if (fromStudy && state.course && state.courseId === id) {
+      state.course.hasVideo = false;
+      if (state.course.meta) state.course.meta.videoPath = '';
+      renderPlayer();
+    } else {
+      await renderHome();
+    }
+    toast(`已删除本地视频，释放 ${fmtSize(r.freed)}`);
+  } catch (e) {
+    toast('删除失败：' + e.message);
+  }
 }
 
 $('#logoHome').addEventListener('click', () => { if (state.streaming) return; renderHome(); });
@@ -318,9 +353,14 @@ window.addEventListener('resize', () => { if (layout) applyLayout(layout); });
 
 /* ---------------- 播放器 ---------------- */
 
+let videoTimer = null;
+
 function renderPlayer() {
   const { meta, hasVideo } = state.course;
   const box = $('#playerBox');
+  const delBtn = $('#btnDelVideo');
+  if (delBtn) delBtn.style.display = hasVideo ? '' : 'none';
+  if (videoTimer) { clearInterval(videoTimer); videoTimer = null; }
   if (hasVideo) {
     box.innerHTML = `<video id="video" src="/media/${encodeURIComponent(meta.id)}" controls preload="metadata" playsinline></video>`;
     const v = $('#video');
@@ -333,7 +373,7 @@ function renderPlayer() {
       onTimeUpdate();
     });
     v.addEventListener('pause', saveProgress);
-    setInterval(() => { if (v.paused) saveProgress(); }, 10000);
+    videoTimer = setInterval(() => { if (v.paused) saveProgress(); }, 10000);
   } else {
     const p = meta.page || 1;
     box.innerHTML = `
@@ -364,6 +404,9 @@ function seek(t) {
 }
 
 $('#btnBack30').addEventListener('click', () => seek(Math.max(0, state.t - 30)));
+$('#btnDelVideo').addEventListener('click', () => {
+  if (state.courseId) deleteVideo(state.courseId, true);
+});
 
 $('#nowSub').addEventListener('click', () => {
   const segs = state.course?.segments || [];

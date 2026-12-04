@@ -243,6 +243,39 @@ app.get('/media/:id', (req, res) => {
   res.sendFile(path.resolve(p));
 });
 
+/** 只删已下载的视频文件，保留讲义/字幕/笔记；之后自动回退到 B站官方播放器 */
+app.delete('/api/courses/:id/video', (req, res) => {
+  try {
+    const c = loadCourse(req.params.id);
+    if (!c) return res.status(404).json({ error: '课程不存在' });
+
+    const dir = path.resolve(c.dir);
+    const target = c.meta.videoPath ? path.resolve(c.meta.videoPath) : path.join(dir, 'video.mp4');
+    if (path.dirname(target) !== dir) {
+      return res.status(400).json({ error: '视频路径不在课程目录内，已取消删除' });
+    }
+
+    let freed = 0;
+    if (fs.existsSync(target)) {
+      freed = fs.statSync(target).size;
+      fs.unlinkSync(target);
+    }
+    const audio = path.join(dir, 'audio.wav');
+    if (fs.existsSync(audio)) {
+      try { freed += fs.statSync(audio).size; fs.unlinkSync(audio); } catch {}
+    }
+
+    c.meta.videoPath = '';
+    delete c.meta.videoCodec;
+    c.meta.videoRemovedAt = new Date().toISOString();
+    store.writeJSON(path.join(dir, 'meta.json'), c.meta);
+
+    res.json({ ok: true, freed, hasVideo: false });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 /* ---------- 提问 ---------- */
 
 const MODE_PROMPTS = {

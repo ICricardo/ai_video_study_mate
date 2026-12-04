@@ -178,11 +178,21 @@ a { color: var(--brand); }
 
 .course-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); gap: 14px; }
 .course-card {
+  position: relative;
   display: flex; gap: 12px; padding: 12px; border-radius: var(--radius);
   background: var(--card); border: 1px solid var(--line); cursor: pointer;
   transition: .18s; text-align: left;
 }
 .course-card:hover { border-color: #d3cbba; transform: translateY(-2px); box-shadow: var(--shadow); }
+.video-del {
+  position: absolute; top: 9px; right: 9px; z-index: 2;
+  width: 26px; height: 26px; padding: 0; border-radius: 8px;
+  border: 1px solid var(--line); background: rgba(255,255,255,.92);
+  color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer;
+  display: grid; place-items: center;
+}
+.video-del:hover { background: #fff0ec; border-color: #d99; color: #a33; }
+.course-card:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .course-cover {
   width: 84px; height: 56px; border-radius: 8px; object-fit: cover; flex: none;
   background: #eae5da;
