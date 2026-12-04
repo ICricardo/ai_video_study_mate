@@ -11,6 +11,7 @@ const state = {
   autoScroll: true,
   chatStick: true,
   mermaidReady: false,
+  attachments: { images: [], audio: null },
 };
 
 /* ---------------- 基础工具 ---------------- */
@@ -725,6 +726,87 @@ $('#askInput').addEventListener('input', (e) => {
   e.target.style.height = Math.min(120, e.target.scrollHeight) + 'px';
 });
 
+/* ---------------- 截图 / 音频附件 ---------------- */
+
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+
+function renderAttachments() {
+  const box = $('#attachPreview');
+  if (!box) return;
+  const parts = [];
+  state.attachments.images.forEach((im, i) => {
+    parts.push(`<div class="attach-item"><img src="${im.dataUrl}" alt="${esc(im.name)}" />` +
+      `<button class="rm" data-kind="image" data-i="${i}" title="移除">×</button></div>`);
+  });
+  if (state.attachments.audio) {
+    parts.push(`<div class="attach-item"><div class="attach-audio">音频 · ${esc(state.attachments.audio.name)}</div>` +
+      `<button class="rm" data-kind="audio" title="移除">×</button></div>`);
+  }
+  box.innerHTML = parts.join('');
+  box.classList.toggle('hidden', !parts.length);
+  $$('.rm', box).forEach((btn) => btn.addEventListener('click', () => {
+    if (btn.dataset.kind === 'image') state.attachments.images.splice(Number(btn.dataset.i), 1);
+    else state.attachments.audio = null;
+    renderAttachments();
+  }));
+}
+
+async function addFiles(files) {
+  let changed = false;
+  let hasImage = false;
+  for (const f of files) {
+    if (/^image\//i.test(f.type)) {
+      if (state.attachments.images.length >= 4) { toast('最多带 4 张截图'); continue; }
+      state.attachments.images.push({ name: f.name || '截图', dataUrl: await fileToDataUrl(f) });
+      changed = true;
+      hasImage = true;
+    } else if (/^audio\//i.test(f.type)) {
+      state.attachments.audio = { name: f.name || '录音', dataUrl: await fileToDataUrl(f) };
+      changed = true;
+    }
+  }
+  if (changed) renderAttachments();
+  if (hasImage) toast('截图已添加；若当前模型不支持看图，请在设置里切到 gemma4:12b-4k');
+}
+
+function clearAttachments() {
+  state.attachments = { images: [], audio: null };
+  renderAttachments();
+}
+
+$('#btnImage')?.addEventListener('click', () => $('#imgInput').click());
+$('#btnAudio')?.addEventListener('click', () => $('#audioInput').click());
+$('#imgInput')?.addEventListener('change', (e) => {
+  addFiles([...e.target.files]);
+  e.target.value = '';
+});
+$('#audioInput')?.addEventListener('change', (e) => {
+  addFiles([...e.target.files]);
+  e.target.value = '';
+});
+document.addEventListener('paste', (e) => {
+  const files = [...(e.clipboardData?.items || [])]
+    .filter((it) => /^image\//i.test(it.type))
+    .map((it) => it.getAsFile())
+    .filter(Boolean);
+  if (files.length) { e.preventDefault(); addFiles(files); }
+});
+const composerEl = $('.composer');
+composerEl?.addEventListener('dragover', (e) => { e.preventDefault(); composerEl.classList.add('dragover'); });
+composerEl?.addEventListener('dragleave', () => composerEl.classList.remove('dragover'));
+composerEl?.addEventListener('drop', (e) => {
+  e.preventDefault();
+  composerEl.classList.remove('dragover');
+  addFiles([...e.dataTransfer.files]);
+});
+
 async function ask(question, mode) {
   if (state.streaming) return toast('等这次回答说完');
   state.streaming = true;
@@ -734,8 +816,18 @@ async function ask(question, mode) {
   $('#askInput').value = '';
   $('#askInput').style.height = 'auto';
 
+  const attachments = {
+    images: state.attachments.images.map((im) => im.dataUrl),
+    audio: state.attachments.audio ? state.attachments.audio.dataUrl : null,
+  };
+  const attachNotes = [];
+  if (attachments.images.length) attachNotes.push(`附 ${attachments.images.length} 张截图`);
+  if (attachments.audio) attachNotes.push('附 1 段录音');
+  clearAttachments();
+
   const ctxLabel = `第 ${chapterAt(state.t).id} 章 · ${fmt(state.t)}`;
-  state.history.push({ role: 'user', content: question, at: fmt(state.t) });
+  const shownQuestion = question + (attachNotes.length ? `\n（${attachNotes.join('，')}）` : '');
+  state.history.push({ role: 'user', content: shownQuestion, at: fmt(state.t) });
 
   const box = $('#chatScroll');
   box.innerHTML = state.history.map((m, i) => msgHtml(m, i)).join('') +
@@ -762,6 +854,8 @@ async function ask(question, mode) {
         t: state.t,
         question,
         mode,
+        images: attachments.images,
+        audio: attachments.audio,
         history: state.history.slice(-7, -1).map((m) => ({ role: m.role, content: m.content })),
       }),
     });
@@ -789,6 +883,8 @@ async function ask(question, mode) {
           if (!raf) raf = requestAnimationFrame(paint);
         } else if (d.type === 'sources') {
           state.lastSources = d.sources;
+        } else if (d.type === 'audio') {
+          toast('录音已转成文字，正在结合问题回答');
         } else if (d.type === 'error') {
           throw new Error(d.message);
         }

@@ -448,6 +448,30 @@ body.resizing iframe { pointer-events: none; }
 }
 .composer .send:hover { background: var(--brand-deep); }
 .composer .send:disabled { opacity: .4; cursor: default; }
+.attach-tools { display: flex; gap: 6px; align-items: flex-end; flex: none; }
+.attach-btn {
+  width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--line);
+  background: #fff; color: var(--muted); display: grid; place-items: center; cursor: pointer;
+  transition: .16s;
+}
+.attach-btn:hover { color: var(--brand-deep); border-color: #cfe0d8; background: var(--brand-soft); }
+.attach-preview { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.attach-item { position: relative; }
+.attach-item img {
+  width: 58px; height: 58px; object-fit: cover; border-radius: 8px;
+  border: 1px solid var(--line); display: block; background: #f3efe6;
+}
+.attach-audio {
+  height: 58px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line);
+  background: #f3efe6; color: var(--muted); font-size: 11px; display: flex;
+  align-items: center; max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+}
+.attach-item .rm {
+  position: absolute; right: -5px; top: -5px; width: 18px; height: 18px;
+  border-radius: 50%; background: #3a3a3a; color: #fff; font-size: 11px;
+  display: grid; place-items: center; cursor: pointer; border: none; line-height: 1;
+}
+.composer.dragover { outline: 2px dashed var(--brand); outline-offset: 3px; }
 
 /* 笔记 */
 .note-item {

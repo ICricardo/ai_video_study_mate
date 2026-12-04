@@ -7,12 +7,12 @@ const multer = require('multer');
 const store = require('./store');
 const manuals = require('./manuals');
 const { ingest, createJob, jobs, buildAskContext, buildOverviewContext, fmtTime } = require('./pipeline');
-const { chatStream } = require('./llm');
+const { chatStream, transcribeAudio } = require('./llm');
 const { status } = require('./py');
 const app = express();
 const PORT = process.env.PORT || 5178;
 
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '40mb' }));
 
 // 允许浏览器扩展 / 本地页面探测服务是否在跑（只开放健康检查）
 app.use((req, res, next) => {
@@ -292,7 +292,7 @@ const MODE_PROMPTS = {
 };
 
 app.post('/api/ask', async (req, res) => {
-  const { courseId, t = 0, question, mode = 'explain', history = [] } = req.body || {};
+  const { courseId, t = 0, question, mode = 'explain', history = [], images = [], audio = null } = req.body || {};
   const c = loadCourse(courseId);
   if (!c || !c.outline) return res.status(400).json({ error: '课程还没准备好' });
 
@@ -321,11 +321,39 @@ app.post('/api/ask', async (req, res) => {
       `引用手册时必须在句末标注 [手册名 p.页码]，不要编造手册里没有的内容。`;
   }
 
+  // 音频先转成文字；这样即使用非多模态模型也能“听懂”课堂录音
+  let audioText = '';
+  if (audio) {
+    try {
+      audioText = await transcribeAudio({ dataUrl: audio });
+    } catch (e) {
+      return res.status(400).json({ error: `音频转写失败：${e.message}` });
+    }
+  }
+
+  let userText = String(question || '').trim();
+  if (audioText) {
+    userText = `【音频转写】\n${audioText}\n\n【我的问题】\n${userText || '请总结这段音频并解释其中的知识点'}`;
+  } else if (!userText) {
+    userText = '这段没听懂，帮我讲讲';
+  }
+  userText += MODE_PROMPTS[mode] || '';
+
   const messages = [{ role: 'system', content: ctx.system }];
   for (const h of history.slice(-6)) {
     if (h.role && h.content) messages.push({ role: h.role, content: h.content });
   }
-  messages.push({ role: 'user', content: (question || '这段没听懂，帮我讲讲') + (MODE_PROMPTS[mode] || '') });
+  const userMsg = { role: 'user', content: userText };
+  const validImages = (Array.isArray(images) ? images : [])
+    .filter((u) => typeof u === 'string' && /^data:image\//i.test(u))
+    .slice(0, 4);
+  if (validImages.length) {
+    userMsg.content = [
+      { type: 'text', text: userText },
+      ...validImages.map((u) => ({ type: 'image_url', image_url: u })),
+    ];
+  }
+  messages.push(userMsg);
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
@@ -334,6 +362,7 @@ app.post('/api/ask', async (req, res) => {
 
   const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
   send({ type: 'context', chapter: ctx.chapter.title, chapterId: ctx.chapter.id, time: fmtTime(t) });
+  if (audioText) send({ type: 'audio', text: audioText });
   if (hits.length) {
     send({ type: 'sources', sources: hits.map((h) => ({ manual: h.manual, page: h.page, score: h.score })) });
   }

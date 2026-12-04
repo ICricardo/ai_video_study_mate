@@ -7,6 +7,17 @@ function endpoint(baseUrl, pathPart) {
   return base + pathPart;
 }
 
+/** data:audio/wav;base64,xxx -> { mime, buffer, ext } */
+function parseDataUrl(dataUrl) {
+  const m = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(String(dataUrl || ''));
+  if (!m) throw new Error('附件格式不对，请重新上传');
+  const mime = m[1].toLowerCase();
+  const ext = ({ 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/mpeg': 'mp3',
+    'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'audio/aac': 'aac' })[mime]
+    || (mime.startsWith('image/') ? mime.slice(6).replace('jpeg', 'jpg') : 'bin');
+  return { mime, ext, buffer: Buffer.from(m[2], 'base64') };
+}
+
 function requireKey() {
   const s = readSettings();
   if (!s.apiKey && !isLocalBase(s.baseUrl)) {
@@ -156,4 +167,39 @@ function extractJSON(text) {
   return JSON.parse(t);
 }
 
-module.exports = { chat, chatStream, extractJSON };
+/**
+ * 把音频转成文字。走 Ollama 的 OpenAI 兼容 /v1/audio/transcriptions，
+ * 这样即使聊天模型本身不支持音频输入，也能把课堂录音变成可提问的文字。
+ */
+async function transcribeAudio({ dataUrl, language = 'zh' }) {
+  const s = requireKey();
+  const { mime, ext, buffer } = parseDataUrl(dataUrl);
+  const form = new FormData();
+  form.append('file', new Blob([buffer], { type: mime }), `audio.${ext}`);
+  form.append('model', s.model);
+  form.append('language', language);
+  form.append('response_format', 'json');
+  let res;
+  try {
+    res = await fetch(endpoint(s.baseUrl, '/audio/transcriptions'), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${s.apiKey || 'ollama'}` },
+      body: form,
+    });
+  } catch (e) {
+    throw friendlyError(e, s.baseUrl);
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`音频转写失败 ${res.status}：${body.slice(0, 200)}`);
+  }
+  const raw = await res.text();
+  try {
+    const j = JSON.parse(raw);
+    return String(j.text || '').trim();
+  } catch {
+    return raw.trim();
+  }
+}
+
+module.exports = { chat, chatStream, transcribeAudio, extractJSON };

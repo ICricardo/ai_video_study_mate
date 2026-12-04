@@ -137,11 +137,22 @@
           <button id="btnClearChat" class="btn btn-ghost btn-sm" style="padding:2px 6px;font-size:11px">清空对话</button>
         </div>
         <div class="composer">
-          <textarea id="askInput" rows="1" placeholder="哪里没听懂？直接说，比如「他为什么要把这一步放到后面」"></textarea>
+          <div class="attach-tools">
+            <button class="attach-btn" id="btnImage" title="添加截图（也可直接粘贴）" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+            </button>
+            <button class="attach-btn" id="btnAudio" title="添加课堂录音" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8"/></svg>
+            </button>
+            <input type="file" id="imgInput" accept="image/*" multiple hidden />
+            <input type="file" id="audioInput" accept="audio/*" hidden />
+          </div>
+          <textarea id="askInput" rows="1" placeholder="哪里没听懂？直接说，也可以粘贴课程截图 / 拖入录音"></textarea>
           <button class="send" id="btnSend" title="发送">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
           </button>
         </div>
+        <div class="attach-preview hidden" id="attachPreview"></div>
       </div>
     </div>
 
