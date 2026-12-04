@@ -483,6 +483,15 @@ body.resizing iframe { pointer-events: none; }
 }
 .field input:focus, .field select:focus { border-color: var(--brand); }
 .modal-foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+.btn-danger {
+  background: #c0392b; border-color: #c0392b; color: #fff;
+}
+.btn-danger:hover { background: #a92f22; border-color: #a92f22; }
+.confirm-target {
+  padding: 11px 13px; border-radius: 10px; background: var(--line-2);
+  font-size: 13px; line-height: 1.6; color: var(--ink);
+}
+.confirm-target b { color: #a92f22; }
 .presets { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
 .preset {
   font-size: 12px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line);

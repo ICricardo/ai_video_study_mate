@@ -232,6 +232,9 @@ app.get('/api/courses/:id', (req, res) => {
     segments: c.transcript.segments || [],
     notes: c.notes,
     hasVideo: !!c.meta.videoPath && fs.existsSync(c.meta.videoPath),
+    videoSize: c.meta.videoPath && fs.existsSync(c.meta.videoPath)
+      ? fs.statSync(c.meta.videoPath).size
+      : 0,
   });
 });
 

@@ -215,6 +215,21 @@
   </div>
 </div>
 
+<!-- ============ 删除视频二次确认 ============ -->
+<div class="mask hidden" id="delVideoMask">
+  <div class="modal confirm-modal">
+    <h3>删除已下载的视频？</h3>
+    <div class="desc">
+      这只会删掉本机的视频文件，<b>讲义、字幕、笔记和进度都会保留</b>，之后会自动切回 B站在线播放器。
+    </div>
+    <div class="confirm-target" id="delVideoTarget"></div>
+    <div class="modal-foot">
+      <button class="btn" id="btnCancelDelVideo">取消</button>
+      <button class="btn btn-danger" id="btnConfirmDelVideo">确认删除</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 <div class="lightbox hidden" id="lightbox"><div class="lightbox-inner" id="lightboxInner"></div></div>
 

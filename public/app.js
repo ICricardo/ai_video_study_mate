@@ -100,12 +100,51 @@ async function renderHome() {
   }));
 }
 
+function confirmDeleteVideo(info) {
+  return new Promise((resolve) => {
+    const mask = $('#delVideoMask');
+    const target = $('#delVideoTarget');
+    const okBtn = $('#btnConfirmDelVideo');
+    const cancelBtn = $('#btnCancelDelVideo');
+    const title = info.meta?.title || info.title || '这节课';
+    target.innerHTML = `${esc(title)}<br/><span style="color:var(--muted);font-size:12px">本机占用 <b>${fmtSize(info.videoSize)}</b> · 文件不可恢复</span>`;
+    mask.classList.remove('hidden');
+
+    const finish = (answer) => {
+      mask.classList.add('hidden');
+      okBtn.removeEventListener('click', onOk);
+      cancelBtn.removeEventListener('click', onCancel);
+      mask.removeEventListener('click', onMask);
+      document.removeEventListener('keydown', onKey);
+      resolve(answer);
+    };
+    const onOk = () => finish(true);
+    const onCancel = () => finish(false);
+    const onMask = (e) => { if (e.target === mask) finish(false); };
+    const onKey = (e) => { if (e.key === 'Escape') finish(false); };
+
+    okBtn.addEventListener('click', onOk);
+    cancelBtn.addEventListener('click', onCancel);
+    mask.addEventListener('click', onMask);
+    document.addEventListener('keydown', onKey);
+    okBtn.focus();
+  });
+}
+
 async function deleteVideo(id, fromStudy) {
-  if (!confirm('删除这节课已下载的视频？\n\n讲义、字幕、笔记都会保留；之后会自动改用 B站在线播放器。视频文件不可恢复。')) return;
+  let info = { title: '这节课', videoSize: 0 };
+  if (fromStudy && state.course && state.courseId === id) {
+    info = { title: state.course.meta?.title, videoSize: state.course.videoSize || 0 };
+  } else {
+    try { info = await api(`/api/courses/${encodeURIComponent(id)}`); } catch {}
+  }
+  if (!await confirmDeleteVideo(info)) return;
+
   try {
     const r = await api(`/api/courses/${encodeURIComponent(id)}/video`, { method: 'DELETE' });
     if (fromStudy && state.course && state.courseId === id) {
       state.course.hasVideo = false;
+      state.course.videoSize = 0;
       if (state.course.meta) state.course.meta.videoPath = '';
       renderPlayer();
     } else {

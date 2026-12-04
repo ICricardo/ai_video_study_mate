@@ -52,7 +52,7 @@
 
 ![手册库](docs/screenshots/manuals.png)
 
-**删除已下载视频** —— 课程卡片显示占用空间，一键释放，讲义和笔记保留
+**删除已下载视频** —— 课程卡片显示占用空间，点击后二次确认，讲义和笔记保留
 
 ![删除视频](docs/screenshots/video-delete.png)
 
