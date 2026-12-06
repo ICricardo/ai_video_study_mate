@@ -383,7 +383,7 @@ function parsePasted(text, duration) {
 
 /* ---------------- 主流程 ---------------- */
 
-async function ingest({ input, quality, skipVideo, asrModel, forceAsr, manualText }, job) {
+async function ingest({ input, quality, skipVideo, asrModel, forceAsr, manualText, ignoreProxy }, job) {
   if (!job) job = createJob({ courseId: 'pending' });
   let dir = null;
   let meta = null;
@@ -481,6 +481,8 @@ async function ingest({ input, quality, skipVideo, asrModel, forceAsr, manualTex
         emit(job, { step: 'download', pct: 16, message: `下载视频（${quality || 720}P）…` });
         await downloadVideo({
           bvid, page, quality: quality || 720, outFile: videoPath,
+          ignoreProxy: !!ignoreProxy,
+          onLog: (m) => log(job, m),
           onProgress: (pct) => {
             emit(job, { pct: 16 + Math.round((pct / 100) * 26), message: `下载视频 ${pct.toFixed(0)}%` });
           },

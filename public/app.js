@@ -205,6 +205,7 @@ async function startIngest(manualText) {
         input,
         quality: Number($('#selQuality').value),
         skipVideo: $('#chkNoVideo').checked,
+        ignoreProxy: $('#chkNoProxy').checked,
         forceAsr: $('#chkForceAsr').checked,
         asrModel: localStorage.getItem('asrModel') || 'small',
         manualText: manualText || '',
@@ -517,7 +518,11 @@ async function downloadHd(btn) {
   btn.disabled = true;
   btn.textContent = '准备中…';
   try {
-    const { jobId } = await api(`/api/courses/${encodeURIComponent(id)}/download-hd`, { method: 'POST' });
+    const { jobId } = await api(`/api/courses/${encodeURIComponent(id)}/download-hd`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ignoreProxy: $('#chkNoProxy').checked }),
+    });
     if (hdJobSource) hdJobSource.close();
     hdJobSource = new EventSource(`/api/jobs/${jobId}/events`);
     hdJobSource.onmessage = async (e) => {
@@ -1895,6 +1900,11 @@ $('#btnExport').addEventListener('click', () => {
 
 (async function init() {
   initLayout();
+  // 「忽略代理」记住上一次的选择，下载连不上时不用每次重勾
+  $('#chkNoProxy').checked = localStorage.getItem('ignoreProxy') === '1';
+  $('#chkNoProxy').addEventListener('change', (e) => {
+    localStorage.setItem('ignoreProxy', e.target.checked ? '1' : '0');
+  });
   const cs = $('#chatScroll');
   cs.addEventListener('scroll', () => {
     state.chatStick = cs.scrollHeight - cs.scrollTop - cs.clientHeight < 60;

@@ -274,11 +274,11 @@ app.get('/api/courses', (req, res) => {
 /* ---------- 导入 ---------- */
 
 app.post('/api/ingest', async (req, res) => {
-  const { input, quality, skipVideo, asrModel, forceAsr, manualText } = req.body || {};
+  const { input, quality, skipVideo, asrModel, forceAsr, manualText, ignoreProxy } = req.body || {};
   if (!input) return res.status(400).json({ error: '请输入视频链接' });
   const job = createJob({ courseId: 'pending' });
   res.json({ jobId: job.id });
-  ingest({ input, quality, skipVideo, asrModel, forceAsr: !!forceAsr, manualText }, job).catch(() => {});
+  ingest({ input, quality, skipVideo, asrModel, forceAsr: !!forceAsr, manualText, ignoreProxy: !!ignoreProxy }, job).catch(() => {});
 });
 
 app.get('/api/jobs/:id/events', (req, res) => {
@@ -386,6 +386,7 @@ app.delete('/api/courses/:id/video', (req, res) => {
  */
 app.post('/api/courses/:id/download-hd', (req, res) => {
   const c = loadCourse(req.params.id);
+  const { ignoreProxy } = req.body || {};
   if (!c) return res.status(404).json({ error: '课程不存在' });
   if (!c.meta.bvid) return res.status(400).json({ error: '这不是 B站 视频，没法在线下载' });
 
@@ -415,6 +416,8 @@ app.post('/api/courses/:id/download-hd', (req, res) => {
     quality: 1080,
     outFile: tmpFile,
     cookieFile,
+    ignoreProxy: !!ignoreProxy,
+    onLog: (m) => emit(job, { step: 'download', pct: 1, message: m }),
     onProgress: (pct) => emit(job, { pct: Math.max(1, Math.min(99, Math.round(pct))), message: `下载 1080P ${pct.toFixed(0)}%` }),
   })
     .then(async () => {

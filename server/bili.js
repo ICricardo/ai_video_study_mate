@@ -1,4 +1,6 @@
 const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
 const { ytdlpBin } = require('./py');
 const wbi = require('./wbi');
 
@@ -74,37 +76,93 @@ async function fetchSubtitles(aid, cid, sessdata) {
   }
 }
 
+/** 下载子进程用的环境变量：忽略代理时把代理变量摘掉，避免继承错误的本地端口 */
+function childEnv(ignoreProxy) {
+  const env = { ...process.env };
+  if (ignoreProxy) {
+    for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
+      delete env[k];
+    }
+    env.NO_PROXY = '*';
+    env.no_proxy = '*';
+  }
+  return env;
+}
+
+/** 通用子进程执行器：收集 stderr 尾部作为错误信息 */
+function runProc(bin, args, env, onData) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { windowsHide: true, env });
+    let err = '';
+    if (onData) child.stdout.on('data', (d) => onData(d.toString()));
+    else child.stdout.resume();
+    child.stderr.on('data', (d) => { err += d.toString(); });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(err.split('\n').filter(Boolean).slice(-4).join(' ') || `${bin} exit ${code}`));
+    });
+  });
+}
+
+/** 画质降级顺序：请求画质 → 720 → 480 → 360 */
+function qualityLadder(requested) {
+  const q = Number(requested) || 720;
+  const list = [q, 720, 480, 360].filter((x) => x <= q);
+  if (!list.length) list.push(q);
+  return [...new Set(list)].sort((a, b) => b - a);
+}
+
+/** 优先 H.264：HEVC 在 Chromium/Electron 里解不了，会黑屏只剩声音 */
+function h264Format(h) {
+  return `bv*[height<=${h}][vcodec^=avc]+ba/bv*[height<=${h}][vcodec^=h264]+ba/bv*[height<=${h}]+ba/b[height<=${h}]/b`;
+}
+
+/** yt-dlp 已下好的中间视频流文件（不删，失败后可复用） */
+function partialVideoParts(outFile) {
+  const dir = path.dirname(outFile);
+  const base = path.basename(outFile).replace(/\.mp4$/i, '');
+  try {
+    return fs.readdirSync(dir)
+      .filter((f) => f.startsWith(base + '.f') && /\.mp4$/i.test(f))
+      .map((f) => path.join(dir, f));
+  } catch {
+    return [];
+  }
+}
+
 /**
- * 用 yt-dlp 下载视频（含音轨），返回本地文件路径
- * onProgress(percent 0-100, rawLine)
+ * 用 yt-dlp 下载视频（含音轨），返回本地文件路径。
+ * - 不用 --force-overwrites：失败后保留视频流，重跑可以直接续
+ * - 音频失败时单独重试音频并用 ffmpeg 合并
+ * - 连续失败自动降到 720/480/360P
+ * - ignoreProxy=true 时清除代理环境变量，直连 CDN
  */
-function downloadVideo({ bvid, page, quality, outFile, onProgress, cookieFile }) {
+async function downloadVideo({ bvid, page, quality, outFile, onProgress, onLog, cookieFile, ignoreProxy }) {
   const url = `https://www.bilibili.com/video/${bvid}?p=${page || 1}`;
-  const h = Number(quality) || 720;
-  // 优先 H.264：HEVC 在 Chromium/Electron 里解不了，会黑屏只剩声音
-  const fmt = `bv*[height<=${h}][vcodec^=avc]+ba/bv*[height<=${h}][vcodec^=h264]+ba/bv*[height<=${h}]+ba/b[height<=${h}]/b`;
-  const args = [
+  const bin = ytdlpBin();
+  if (!bin) throw new Error('没有找到装了 yt-dlp 的 Python。请在命令行运行：pip install yt-dlp');
+  const env = childEnv(ignoreProxy);
+  const log = (m) => { if (onLog) onLog(m); };
+  const baseArgs = [
     '-m', 'yt_dlp',
     '--no-warnings',
     '--newline',
     '--no-playlist',
+    '--continue',
+    '--retries', '10',
+    '--fragment-retries', '10',
+    '--socket-timeout', '20',
+    '--concurrent-fragments', '1',
     '--referer', 'https://www.bilibili.com',
-    '-f', fmt,
     '--merge-output-format', 'mp4',
-    '-o', outFile,
-    '--force-overwrites',
   ];
-  // 登录态：B站 1080P 及以上必须带 cookie（用 cookies.txt，header 方式新版 yt-dlp 不认）
-  if (cookieFile) args.push('--cookies', cookieFile);
-  args.push(url);
-  return new Promise((resolve, reject) => {
-    const bin = ytdlpBin();
-    if (!bin) return reject(new Error('没有找到装了 yt-dlp 的 Python。请在命令行运行：pip install yt-dlp'));
-    const child = spawn(bin, args, { windowsHide: true });
-    let err = '';
+  if (cookieFile) baseArgs.push('--cookies', cookieFile);
+
+  let lastError = null;
+  for (const h of qualityLadder(quality)) {
     let lastPct = 0;
-    child.stdout.on('data', (buf) => {
-      const text = buf.toString();
+    const withProgress = (text) => {
       const m = text.match(/\[download\]\s+([\d.]+)%/g);
       if (m && m.length) {
         const pct = parseFloat(m[m.length - 1].replace(/[^\d.]/g, ''));
@@ -113,14 +171,54 @@ function downloadVideo({ bvid, page, quality, outFile, onProgress, cookieFile })
           if (onProgress) onProgress(pct);
         }
       }
-    });
-    child.stderr.on('data', (d) => { err += d.toString(); });
-    child.on('error', reject);
-    child.on('close', (code) => {
-      if (code === 0) resolve(outFile);
-      else reject(new Error(err.split('\n').filter(Boolean).slice(-4).join(' ') || '视频下载失败'));
-    });
-  });
+    };
+    const args = [...baseArgs, '-f', h264Format(h), '-o', outFile, url];
+    log(`开始下载 ${h}P（失败会自动重试音频 / 降画质）`);
+    try {
+      await runProc(bin, args, env, withProgress);
+      log(`${h}P 下载完成`);
+      return outFile;
+    } catch (e) {
+      lastError = e;
+      const detail = String(e.message || e).split('\n').filter(Boolean).slice(-2).join(' ');
+      log(`${h}P 下载失败：${detail}`);
+
+      // 画面流往往已经完整，只差音频：单独拉音频再合并，避免重下 100 多 MB
+      try {
+        const parts = partialVideoParts(outFile);
+        let part = null;
+        for (const p of parts) {
+          const info = await probeVideo(p);
+          if (info && info.codec === 'h264' && info.duration > 1) { part = { file: p, info }; break; }
+        }
+        if (part) {
+          log(`已保留 ${part.info.width}x${part.info.height} 视频流，只重试音频…`);
+          const base = path.basename(outFile).replace(/\.mp4$/i, '');
+          const audioOut = path.join(path.dirname(outFile), `${base}.audio.m4a`);
+          const audioArgs = [
+            ...baseArgs,
+            '--retries', '5',
+            '--fragment-retries', '5',
+            '-f', 'bestaudio/best',
+            '-o', audioOut,
+            url,
+          ];
+          await runProc(bin, audioArgs, env);
+          log('音频下载完成，正在合并…');
+          await runProc('ffmpeg', [
+            '-y', '-i', part.file, '-i', audioOut,
+            '-c', 'copy', '-movflags', '+faststart', outFile,
+          ], env);
+          try { fs.unlinkSync(audioOut); fs.unlinkSync(part.file); } catch {}
+          log(`${h}P 合并完成`);
+          return outFile;
+        }
+      } catch (ae) {
+        log(`音频补救失败：${String(ae.message || ae).split('\n').filter(Boolean).slice(-2).join(' ')}`);
+      }
+    }
+  }
+  throw new Error(`${lastError?.message || '视频下载失败'}（已尝试自动降画质仍未成功）`);
 }
 
 module.exports = { parseTarget, fetchView, fetchSubtitles, downloadVideo, probeVideo };

@@ -1,6 +1,6 @@
 {
   "name": "aimate",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "AiMate · 让 AI 先看一遍课，你听不懂的地方它随时讲清楚",
   "main": "electron/main.js",
