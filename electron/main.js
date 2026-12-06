@@ -1,5 +1,5 @@
 /* AiMate 桌面客户端：自己拉起本地服务，再用内嵌窗口打开它 */
-const { app, BrowserWindow, Menu, Tray, shell, dialog } = require('electron');
+const { app, BrowserWindow, Menu, Tray, shell, dialog, ipcMain, session } = require('electron');
 const { spawn } = require('child_process');
 const http = require('http');
 const fs = require('fs');
@@ -124,6 +124,7 @@ function createWindow() {
       nodeIntegration: false,
       contextIsolation: true,
       spellcheck: false,
+      preload: path.join(__dirname, 'preload.js'),
       devTools: !app.isPackaged,
     },
   });
@@ -164,11 +165,91 @@ function createTray() {
   tray.on('click', showWindow);
 }
 
+/* ---------- 给页面用的小能力（选目录 / 打开目录） ---------- */
+
+ipcMain.handle('aimate:pick-folder', async (_e, current) => {
+  const r = await dialog.showOpenDialog(mainWindow, {
+    title: '选择视频存放位置',
+    defaultPath: current && fs.existsSync(current) ? current : app.getPath('videos'),
+    properties: ['openDirectory', 'createDirectory'],
+    buttonLabel: '放到这里',
+  });
+  return r.canceled ? '' : r.filePaths[0] || '';
+});
+
+ipcMain.handle('aimate:open-folder', async (_e, dir) => {
+  if (dir && fs.existsSync(dir)) shell.openPath(dir);
+  return true;
+});
+
+/**
+ * B站 登录 cookie 写进默认 session。
+ * 内嵌播放器是 player.bilibili.com 的 iframe，属于第三方上下文，
+ * 所以必须显式标成 SameSite=None; Secure，否则浏览器不会把它带过去。
+ */
+ipcMain.handle('aimate:set-bili-cookies', async (_e, cookies) => {
+  const ses = session.defaultSession;
+  const entries = Object.entries(cookies || {}).filter(([, v]) => v);
+  if (!entries.length) return false;
+  const expire = Math.floor(Date.now() / 1000) + 180 * 24 * 3600;
+  for (const [name, value] of entries) {
+    try {
+      await ses.cookies.set({
+        url: 'https://www.bilibili.com/',
+        name,
+        value: String(value),
+        domain: '.bilibili.com',
+        path: '/',
+        secure: true,
+        httpOnly: false,
+        sameSite: 'no_restriction',
+        expirationDate: expire,
+      });
+    } catch (e) {
+      process.stdout.write(`[AiMate] 写 cookie 失败 ${name}: ${e.message}\n`);
+    }
+  }
+  return true;
+});
+
+ipcMain.handle('aimate:clear-bili-cookies', async () => {
+  const ses = session.defaultSession;
+  const all = await ses.cookies.get({ domain: 'bilibili.com' });
+  for (const c of all) {
+    try {
+      await ses.cookies.remove('https://www.bilibili.com/', c.name);
+    } catch {}
+  }
+  return true;
+});
+
 /* ---------- 启动流程 ---------- */
+
+/** 安装目录被清理过时，早点告诉用户，别让他对着白屏猜 */
+function installIntact() {
+  const appDir = path.join(__dirname, '..');
+  const need = [
+    path.join(appDir, 'server', 'index.js'),
+    path.join(appDir, 'public', 'index.html'),
+    path.join(appDir, 'public', 'app.js'),
+  ];
+  const missing = need.filter((p) => !fs.existsSync(p));
+  if (!missing.length) return true;
+  dialog.showErrorBox(
+    'AiMate 安装文件不完整',
+    `缺少这些文件：\n${missing.join('\n')}\n\n`
+    + '通常是便携版解压到临时目录后被系统清理掉了。\n'
+    + '请重新运行安装脚本（npm run install:app）。\n'
+    + '你的讲义、字幕、笔记都在 %APPDATA%\\AiMate\\data，不会丢。'
+  );
+  return false;
+}
 
 async function bootstrap() {
   createWindow();
   createTray();
+
+  if (!installIntact()) return;
 
   const alreadyRunning = await healthOk();
   if (!alreadyRunning) startServer();

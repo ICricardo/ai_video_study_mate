@@ -78,7 +78,7 @@ async function fetchSubtitles(aid, cid, sessdata) {
  * 用 yt-dlp 下载视频（含音轨），返回本地文件路径
  * onProgress(percent 0-100, rawLine)
  */
-function downloadVideo({ bvid, page, quality, outFile, onProgress }) {
+function downloadVideo({ bvid, page, quality, outFile, onProgress, cookieFile }) {
   const url = `https://www.bilibili.com/video/${bvid}?p=${page || 1}`;
   const h = Number(quality) || 720;
   // 优先 H.264：HEVC 在 Chromium/Electron 里解不了，会黑屏只剩声音
@@ -93,8 +93,10 @@ function downloadVideo({ bvid, page, quality, outFile, onProgress }) {
     '--merge-output-format', 'mp4',
     '-o', outFile,
     '--force-overwrites',
-    url,
   ];
+  // 登录态：B站 1080P 及以上必须带 cookie（用 cookies.txt，header 方式新版 yt-dlp 不认）
+  if (cookieFile) args.push('--cookies', cookieFile);
+  args.push(url);
   return new Promise((resolve, reject) => {
     const bin = ytdlpBin();
     if (!bin) return reject(new Error('没有找到装了 yt-dlp 的 Python。请在命令行运行：pip install yt-dlp'));

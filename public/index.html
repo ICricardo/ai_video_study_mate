@@ -91,6 +91,7 @@
     <div class="player-box" id="playerBox"></div>
     <div class="underbar">
       <div class="ub-row">
+        <div class="play-mode" id="playModeSlot"></div>
         <span class="t" id="timeLabel">0:00 / 0:00</span>
         <span id="curChapterName" style="color:#9c958a;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:44%"></span>
         <span class="spacer"></span>
@@ -103,7 +104,16 @@
     <div class="chapter-strip" id="chapterStrip"></div>
     <div class="splitter splitter-h" id="splitH" title="上下拖动：调整视频与字幕的高度"><i class="grip"></i></div>
     <div class="subs-panel" id="subsPanel">
-      <div class="subs-head"><span>字幕</span><span style="flex:1"></span><span id="subsCount"></span></div>
+      <div class="subs-head">
+        <span>字幕</span>
+        <span style="flex:1"></span>
+        <span class="sub-font" title="调整字幕字号">
+          <button type="button" id="subFontMinus" title="缩小字幕">A−</button>
+          <span class="val" id="subFontValue">15</span>
+          <button type="button" id="subFontPlus" title="放大字幕">A+</button>
+        </span>
+        <span id="subsCount"></span>
+      </div>
       <div id="subsList"></div>
     </div>
   </section>
@@ -227,9 +237,35 @@
         <option value="medium">medium · 准，很慢</option>
       </select>
     </div>
+    <div class="field">
+      <label>视频存放位置<span class="label-note">只影响之后下载的视频，旧视频不会搬家</span></label>
+      <div class="path-row">
+        <input id="setVideoDir" placeholder="留空 = 默认（跟讲义放在一起）" spellcheck="false" />
+        <button type="button" class="btn btn-sm" id="btnPickVideoDir">选择…</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnOpenVideoDir" title="在资源管理器里打开">打开</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnResetVideoDir" title="恢复默认位置">默认</button>
+      </div>
+      <div class="hint" id="videoDirHint">视频会存成 <code>该目录/课程ID/video.mp4</code>。C 盘紧张的话可以指到大容量硬盘。</div>
+    </div>
     <div class="modal-foot">
       <button class="btn" id="btnCancelSet">取消</button>
       <button class="btn btn-primary" id="btnSaveSet">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ B站 扫码登录 ============ -->
+<div class="mask hidden" id="biliLoginMask">
+  <div class="modal bili-modal">
+    <h3>登录 B站</h3>
+    <div class="desc">不登录的话，在线播放最高只有 720P。用 B站 App 扫码登录后就能选 1080P。登录信息只存在你本机的 <code>settings.json</code>。</div>
+    <div class="bili-qr" id="biliQr"></div>
+    <div class="bili-state" id="biliState">正在生成二维码…</div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost btn-sm" id="btnBiliLogout" style="display:none">退出登录</button>
+      <span style="flex:1"></span>
+      <button class="btn" id="btnBiliRefresh">刷新二维码</button>
+      <button class="btn btn-primary" id="btnBiliClose">完成</button>
     </div>
   </div>
 </div>

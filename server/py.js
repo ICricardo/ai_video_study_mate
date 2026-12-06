@@ -1,15 +1,27 @@
 const { spawnSync, spawn } = require('child_process');
 const path = require('path');
+const os = require('os');
+
+/* 不写死任何用户名：全部从环境变量推导，换电脑也能找到 Python */
+const HOME = process.env.USERPROFILE || os.homedir();
+const LOCAL = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
+const PROGRAM = process.env.PROGRAMFILES || 'C:\\Program Files';
+const PROGRAM86 = process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)';
+const PY_VERSIONS = ['313', '312', '311', '310', '314'];
 
 const CANDIDATES = [
-  process.env.STUDYMATE_PYTHON,
-  'C:/Users/14200/AppData/Local/Programs/Python/Python313/python.exe',
-  'C:/Users/14200/AppData/Local/Programs/Python/Python312/python.exe',
-  'C:/Users/14200/.workbuddy-ai/binaries/python/versions/3.13.12/python.exe',
-  'C:/Users/14200/AppData/Local/Programs/Python/Python314/python.exe',
+  process.env.AIMATE_PYTHON,
+  process.env.STUDYMATE_PYTHON, // 兼容旧配置名
+  process.env.PYTHON,
   'python',
   'python3',
   'py',
+  ...PY_VERSIONS.flatMap((v) => [
+    path.join(LOCAL, 'Programs', 'Python', `Python${v}`, 'python.exe'),
+    path.join(PROGRAM, `Python${v}`, 'python.exe'),
+    path.join(PROGRAM86, `Python${v}`, 'python.exe'),
+  ]),
+  path.join(LOCAL, 'Programs', 'Python', 'python.exe'),
 ].filter(Boolean);
 
 const cache = {};

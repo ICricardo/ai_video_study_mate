@@ -1,6 +1,6 @@
 {
   "name": "aimate",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "AiMate · 让 AI 先看一遍课，你听不懂的地方它随时讲清楚",
   "main": "electron/main.js",
@@ -8,13 +8,19 @@
   "scripts": {
     "start": "node server/index.js",
     "electron": "electron electron/main.js",
-    "dist": "electron-builder --win portable --x64",
-    "dist:dir": "electron-builder --win dir --x64"
+    "build:dir": "electron-builder --win dir --x64",
+    "build:installer": "electron-builder --win nsis --x64",
+    "install:app": "node tools/install-app.js",
+    "enable-startup": "node tools/set-startup.js on",
+    "disable-startup": "node tools/set-startup.js off",
+    "dist": "npm run build:dir && npm run install:app",
+    "dist:portable": "electron-builder --win portable --x64"
   },
   "dependencies": {
     "express": "^4.19.2",
     "multer": "^2.5.0",
-    "pdf-parse": "^1.1.1"
+    "pdf-parse": "^1.1.1",
+    "qrcode-generator": "^2.0.4"
   },
   "build": {
     "appId": "com.aimate.desktop",
@@ -40,15 +46,25 @@
       "icon": "assets/aimate.ico",
       "target": [
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
         }
       ]
     },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AiMate",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "AiMate-Setup-${version}.exe"
+    },
     "portable": {
-      "artifactName": "AiMate.exe"
+      "artifactName": "AiMate-Portable-${version}.exe"
     },
     "asar": false
   },

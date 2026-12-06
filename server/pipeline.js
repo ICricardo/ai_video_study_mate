@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { courseDir, readJSON, writeJSON, readSettings } = require('./store');
+const { courseDir, readJSON, writeJSON, readSettings, videoFileFor } = require('./store');
 const { parseTarget, fetchView, fetchSubtitles, downloadVideo, probeVideo } = require('./bili');
 const { chat, extractJSON } = require('./llm');
 const { asrBin } = require('./py');
@@ -461,7 +461,11 @@ async function ingest({ input, quality, skipVideo, asrModel, forceAsr, manualTex
     /* --- 2. 视频 --- */
     let videoPath = meta.videoPath || null;
     if (target.type === 'bili' && !skipVideo) {
-      videoPath = path.join(dir, 'video.mp4');
+      // 视频放哪儿由设置里的「视频存放位置」决定，留空就跟讲义放一起
+      videoPath = videoFileFor(courseId);
+      if (path.dirname(videoPath) !== path.resolve(dir)) {
+        log(job, `视频保存到：${path.dirname(videoPath)}`);
+      }
       const existed = fs.existsSync(videoPath) && fs.statSync(videoPath).size > 1024 * 1024;
       let needDownload = !existed;
       if (existed) {
@@ -625,4 +629,4 @@ ${nearText || '（这一段没有可用字幕）'}`;
   return { system, chapter: cur, nearText };
 }
 
-module.exports = { ingest, createJob, jobs, buildAskContext, buildOverviewContext, fmtTime, toBlocks, transcriptText, normalizeOutline, buildOutline, parsePasted };
+module.exports = { ingest, createJob, jobs, buildAskContext, buildOverviewContext, fmtTime, toBlocks, transcriptText, normalizeOutline, buildOutline, parsePasted, emit };

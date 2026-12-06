@@ -25,8 +25,17 @@ const DEFAULT_SETTINGS = {
   model: 'deepseek-chat',
   profiles: DEFAULT_PROFILES,
   sessdata: '',
+  // B站 扫码登录后一起存下来，在线播放/取字幕都用得上
+  biliJct: '',
+  dedeUserId: '',
+  biliUname: '',
+  biliVip: 0,
+  biliLevel: 0,
+  biliLoginAt: '',
   asrModel: 'small',
   quality: 720,
+  // 视频存放根目录；留空 = 跟讲义一起放在 DATA/<课程id>/ 下
+  videoDir: '',
 };
 
 /** 本地地址不需要 apiKey */
@@ -111,17 +120,48 @@ function writeJSON(file, obj) {
   fs.writeFileSync(file, JSON.stringify(obj, null, 2), 'utf8');
 }
 
+/**
+ * 视频文件定位。
+ * meta.videoPath 里存的是「下载那一刻的绝对路径」，数据目录一旦搬家、
+ * 或者用户把项目文件夹挪了位置，这个绝对路径就会失效 —— 表现为「视频打不开」。
+ * 所以永远以课程目录下的 video.mp4 为准，绝对路径只当作历史兼容。
+ */
+function resolveVideo(dir, meta) {
+  const cands = [path.join(dir, 'video.mp4')];
+  if (meta && meta.videoPath) cands.push(meta.videoPath);
+  for (const p of cands) {
+    try {
+      if (p && fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+    } catch {}
+  }
+  return '';
+}
+
+/** 找到视频但 meta 里记的路径不对时，顺手把 meta 修回来（下次就不用再猜） */
+function repairVideoPath(dir, meta) {
+  const real = resolveVideo(dir, meta);
+  if (real && meta.videoPath !== real) {
+    meta.videoPath = real;
+    try { writeJSON(path.join(dir, 'meta.json'), meta); } catch {}
+  } else if (!real && meta.videoPath) {
+    meta.videoPath = '';
+    try { writeJSON(path.join(dir, 'meta.json'), meta); } catch {}
+  }
+  return real;
+}
+
 function listCourses() {
   const out = [];
   for (const name of fs.readdirSync(DATA)) {
     if (name === 'manuals') continue; // 手册库的 meta.json 是数组，不是课程
-    const meta = readJSON(path.join(DATA, name, 'meta.json'));
+    const dir = path.join(DATA, name);
+    const meta = readJSON(path.join(dir, 'meta.json'));
     if (!meta || !meta.id) continue;
-    const outline = readJSON(path.join(DATA, name, 'outline.json'));
-    const notes = readJSON(path.join(DATA, name, 'notes.json'), []);
-    const videoPath = meta.videoPath || path.join(DATA, name, 'video.mp4');
+    const outline = readJSON(path.join(dir, 'outline.json'));
+    const notes = readJSON(path.join(dir, 'notes.json'), []);
+    const videoPath = resolveVideo(dir, meta);
     let videoSize = 0;
-    try { if (fs.existsSync(videoPath)) videoSize = fs.statSync(videoPath).size; } catch {}
+    try { if (videoPath) videoSize = fs.statSync(videoPath).size; } catch {}
     out.push({
       id: meta.id,
       title: meta.title,
@@ -144,7 +184,36 @@ function listCourses() {
   return out;
 }
 
+/**
+ * 视频存放根目录：设置里填了就用它，否则跟课程数据放在一起。
+ * 目录不可写时自动退回默认位置，避免下载直接失败。
+ */
+function videoRoot() {
+  let custom = '';
+  try { custom = String(readSettings().videoDir || '').trim(); } catch {}
+  if (custom) {
+    try {
+      ensureDir(custom);
+      fs.accessSync(custom, fs.constants.W_OK);
+      return custom;
+    } catch {
+      /* 盘符拔了/没权限，退回默认 */
+    }
+  }
+  return DATA;
+}
+
+/** 某节课的视频该放哪儿 */
+function videoFileFor(courseId) {
+  const root = videoRoot();
+  if (root === DATA) return path.join(DATA, courseId, 'video.mp4');
+  const dir = path.join(root, courseId);
+  ensureDir(dir);
+  return path.join(dir, 'video.mp4');
+}
+
 module.exports = {
-  ROOT, DATA, courseDir, readJSON, writeJSON, ensureDir,
-  readSettings, writeSettings, listCourses, DEFAULT_SETTINGS, DEFAULT_PROFILES, isLocalBase,
+  ROOT, DATA, courseDir, readJSON, writeJSON, ensureDir, resolveVideo, repairVideoPath,
+  readSettings, writeSettings, listCourses, videoRoot, videoFileFor,
+  DEFAULT_SETTINGS, DEFAULT_PROFILES, isLocalBase,
 };

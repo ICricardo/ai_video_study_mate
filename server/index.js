@@ -6,7 +6,9 @@ const multer = require('multer');
 
 const store = require('./store');
 const manuals = require('./manuals');
-const { ingest, createJob, jobs, buildAskContext, buildOverviewContext, fmtTime } = require('./pipeline');
+const { ingest, createJob, jobs, buildAskContext, buildOverviewContext, fmtTime, emit } = require('./pipeline');
+const biliLogin = require('./bili-login');
+const { downloadVideo, probeVideo } = require('./bili');
 const { chatStream, transcribeAudio } = require('./llm');
 const { status } = require('./py');
 const app = express();
@@ -24,6 +26,18 @@ app.use((req, res, next) => {
 });
 
 app.use(express.static(path.join(__dirname, '..', 'public'), { extensions: ['html'] }));
+
+// 极端情况（安装目录被清理/打包不完整）下，别让用户只看到一行 "Cannot GET /"
+const INDEX_FILE = path.join(__dirname, '..', 'public', 'index.html');
+app.get('/', (req, res) => {
+  if (fs.existsSync(INDEX_FILE)) return res.sendFile(INDEX_FILE);
+  res.status(500).type('html').send(`<!doctype html><meta charset="utf-8">
+    <body style="font:15px/1.7 system-ui;padding:48px;color:#2c2a24;background:#f4f1ea">
+    <h2>AiMate 的界面文件丢了</h2>
+    <p>程序目录里的 <code>public/</code> 不见了（常见于便携版解压目录被系统清理）。</p>
+    <p>解决办法：重新安装 AiMate，或重新运行安装脚本。数据（讲义、字幕、笔记）都在
+    <code>%APPDATA%\\AiMate\\data</code>，不会丢。</p></body>`);
+});
 
 /* ---------- 环境自检 ---------- */
 
@@ -61,9 +75,71 @@ app.post('/api/settings', (req, res) => {
   const patch = { ...req.body };
   if (!patch.apiKey || patch.apiKey.includes('••••')) delete patch.apiKey;
   if (!patch.sessdata || patch.sessdata === '已保存') delete patch.sessdata;
+
+  // 视频目录：先试建一次，建不出来就别存，直接告诉用户
+  if ('videoDir' in patch) {
+    const v = String(patch.videoDir || '').trim();
+    if (v) {
+      try {
+        if (!path.isAbsolute(v)) throw new Error('请填绝对路径，例如 D:\\课程视频');
+        // 统一成规范路径：D:/课程//视频 → D:\课程\视频
+        patch.videoDir = path.resolve(v);
+        fs.mkdirSync(patch.videoDir, { recursive: true });
+        fs.accessSync(patch.videoDir, fs.constants.W_OK);
+      } catch (e) {
+        return res.status(400).json({ error: `这个目录用不了：${e.message}` });
+      }
+    } else {
+      patch.videoDir = '';
+    }
+  }
+
   const next = store.writeSettings(patch);
-  res.json({ ok: true, model: next.model, baseUrl: next.baseUrl, provider: next.provider, hasKey: !!next.apiKey });
+  res.json({
+    ok: true, model: next.model, baseUrl: next.baseUrl, provider: next.provider,
+    hasKey: !!next.apiKey, videoDir: next.videoDir || '',
+  });
 });
+
+/** 给设置面板显示默认路径用 */
+app.get('/api/paths', (req, res) => {
+  const s = store.readSettings();
+  res.json({
+    dataDir: store.DATA,
+    videoDir: s.videoDir || '',
+    videoRoot: store.videoRoot(),
+  });
+});
+
+/* ---------- B站 扫码登录（在线播放要登录才能上 1080P） ---------- */
+
+app.get('/api/bili/login/qr', async (req, res) => {
+  try {
+    res.json(await biliLogin.createQr());
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/api/bili/login/poll', async (req, res) => {
+  const key = String(req.query.key || '');
+  if (!key) return res.status(400).json({ error: '缺少 qrcode_key' });
+  try {
+    res.json(await biliLogin.pollQr(key));
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/api/bili/me', async (req, res) => {
+  try {
+    res.json(await biliLogin.me());
+  } catch {
+    res.json({ loggedIn: false });
+  }
+});
+
+app.post('/api/bili/logout', (req, res) => res.json(biliLogin.logout()));
 
 /* ---------- 手册库（本地 PDF + bge-m3 检索） ---------- */
 
@@ -234,30 +310,36 @@ function loadCourse(id) {
   const outline = store.readJSON(path.join(dir, 'outline.json'));
   const transcript = store.readJSON(path.join(dir, 'transcript.json'), { segments: [] });
   const notes = store.readJSON(path.join(dir, 'notes.json'), []);
-  return { meta, outline, transcript, notes, dir };
+  // 视频路径以课程目录为准，绝对路径失效时自动纠正
+  const videoFile = store.repairVideoPath(dir, meta);
+  return { meta, outline, transcript, notes, dir, videoFile };
 }
 
 app.get('/api/courses/:id', (req, res) => {
   const c = loadCourse(req.params.id);
   if (!c) return res.status(404).json({ error: '课程不存在' });
+  let videoSize = 0;
+  try { if (c.videoFile) videoSize = fs.statSync(c.videoFile).size; } catch {}
   res.json({
     meta: c.meta,
     outline: c.outline,
     segments: c.transcript.segments || [],
     notes: c.notes,
-    hasVideo: !!c.meta.videoPath && fs.existsSync(c.meta.videoPath),
-    videoSize: c.meta.videoPath && fs.existsSync(c.meta.videoPath)
-      ? fs.statSync(c.meta.videoPath).size
-      : 0,
+    hasVideo: !!c.videoFile,
+    videoSize,
+    onlineUrl: c.meta.bvid
+      ? `https://www.bilibili.com/video/${c.meta.bvid}?p=${c.meta.page || 1}`
+      : '',
   });
 });
 
+/** 本地视频：支持 Range，Chromium 才能拖动进度条 */
 app.get('/media/:id', (req, res) => {
   const c = loadCourse(req.params.id);
   if (!c) return res.status(404).end();
-  const p = c.meta.videoPath;
-  if (!p || !fs.existsSync(p)) return res.status(404).end();
-  res.sendFile(path.resolve(p));
+  if (!c.videoFile) return res.status(404).end();
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(path.resolve(c.videoFile));
 });
 
 /** 只删已下载的视频文件，保留讲义/字幕/笔记；之后自动回退到 B站官方播放器 */
@@ -267,8 +349,12 @@ app.delete('/api/courses/:id/video', (req, res) => {
     if (!c) return res.status(404).json({ error: '课程不存在' });
 
     const dir = path.resolve(c.dir);
-    const target = c.meta.videoPath ? path.resolve(c.meta.videoPath) : path.join(dir, 'video.mp4');
-    if (path.dirname(target) !== dir) {
+    const target = c.videoFile ? path.resolve(c.videoFile) : path.join(dir, 'video.mp4');
+    // 允许删两种位置的视频：课程目录内，或用户自定义的视频存放目录内
+    const customRoot = path.resolve(store.videoRoot());
+    const inCourse = path.dirname(target) === dir;
+    const inCustom = path.dirname(target).startsWith(customRoot + path.sep);
+    if (!inCourse && !inCustom) {
       return res.status(400).json({ error: '视频路径不在课程目录内，已取消删除' });
     }
 
@@ -293,8 +379,68 @@ app.delete('/api/courses/:id/video', (req, res) => {
   }
 });
 
-/* ---------- 提问 ---------- */
+/**
+ * 把 1080P 下载到本地。
+ * B站 对第三方嵌入的播放器做了限制（切换清晰度的接口直接返回 Permission denied），
+ * 内嵌播放器最高只给到 360P，想要真高清只能下载到本地看。
+ */
+app.post('/api/courses/:id/download-hd', (req, res) => {
+  const c = loadCourse(req.params.id);
+  if (!c) return res.status(404).json({ error: '课程不存在' });
+  if (!c.meta.bvid) return res.status(400).json({ error: '这不是 B站 视频，没法在线下载' });
 
+  const s = store.readSettings();
+  if (!s.sessdata) return res.status(400).json({ error: '先在「登录 B站」里扫码，1080P 需要登录态' });
+
+  const job = createJob({ courseId: req.params.id });
+  res.json({ jobId: job.id });
+
+  const finalFile = store.videoFileFor(req.params.id);
+  const tmpFile = finalFile.replace(/\.mp4$/i, '.hd.mp4');
+  // yt-dlp 只认 cookies.txt，不认 header 里的 Cookie
+  const cookieFile = path.join(require('os').tmpdir(), `aimate-bili-${job.id}.txt`);
+  const jar = [['SESSDATA', s.sessdata], ['bili_jct', s.biliJct], ['DedeUserID', s.dedeUserId]]
+    .filter(([, v]) => v);
+  const exp = Math.floor(Date.now() / 1000) + 180 * 24 * 3600;
+  fs.writeFileSync(
+    cookieFile,
+    ['# Netscape HTTP Cookie File', ...jar.map(([k, v]) => `.bilibili.com\tTRUE\t/\tTRUE\t${exp}\t${k}\t${v}`), ''].join('\n'),
+    'utf8'
+  );
+
+  emit(job, { step: 'download', pct: 1, message: '准备下载 1080P…' });
+  downloadVideo({
+    bvid: c.meta.bvid,
+    page: c.meta.page,
+    quality: 1080,
+    outFile: tmpFile,
+    cookieFile,
+    onProgress: (pct) => emit(job, { pct: Math.max(1, Math.min(99, Math.round(pct))), message: `下载 1080P ${pct.toFixed(0)}%` }),
+  })
+    .then(async () => {
+      const info = await probeVideo(tmpFile);
+      fs.renameSync(tmpFile, finalFile);
+      const dir = path.resolve(c.dir);
+      const meta = store.readJSON(path.join(dir, 'meta.json')) || c.meta;
+      meta.videoPath = finalFile;
+      meta.videoCodec = (info && info.codec) || '';
+      meta.videoHeight = (info && info.height) || 0;
+      store.writeJSON(path.join(dir, 'meta.json'), meta);
+      emit(job, { step: 'done', pct: 100, status: 'done', message: `1080P 已就绪（${info ? info.width + 'x' + info.height : ''}）` });
+    })
+    .catch((e) => {
+      // 失败就删掉半成品，别把原来的视频搞坏
+      for (const f of [tmpFile, ...['.f30080.mp4', '.f30280.m4a', '.f30080.m4a'].map((x) => tmpFile.replace(/\.mp4$/i, x))]) {
+        try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch {}
+      }
+      emit(job, { step: 'error', status: 'error', error: e.message, message: '下载失败' });
+    })
+    .finally(() => {
+      try { fs.unlinkSync(cookieFile); } catch {}
+    });
+});
+
+/* ---------- 提问 ---------- */
 const MODE_PROMPTS = {
   explain: '',
   example: '（请用一个具体、贴近生活的例子把这段讲清楚，例子要能对应到老师讲的每一个步骤）',

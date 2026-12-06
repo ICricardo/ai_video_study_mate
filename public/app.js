@@ -12,6 +12,7 @@ const state = {
   chatStick: true,
   mermaidReady: false,
   attachments: { images: [], audio: null },
+  biliMe: null,
 };
 
 /* ---------------- 基础工具 ---------------- */
@@ -395,14 +396,374 @@ window.addEventListener('resize', () => { if (layout) applyLayout(layout); });
 
 let videoTimer = null;
 
+const PLAY_MODE_KEY = 'playmode:';
+
+/** 本地 / 在线：记住每节课上次用的是哪种，没下载视频的课自动走在线 */
+function currentPlayMode() {
+  const { meta, hasVideo } = state.course;
+  const saved = localStorage.getItem(PLAY_MODE_KEY + meta.id);
+  if (saved === 'online') return 'online';
+  if (saved === 'local') return hasVideo ? 'local' : 'online';
+  return hasVideo ? 'local' : 'online';
+}
+
+function biliPlayerUrl(meta, t, autoplay) {
+  const q = new URLSearchParams({
+    bvid: meta.bvid,
+    p: String(meta.page || 1),
+    autoplay: autoplay ? '1' : '0',
+    danmaku: '0',
+    high_quality: '1',
+  });
+  if (t > 0) q.set('t', String(Math.floor(t)));
+  // 每次换一个参数，绕开 Chromium 对同一个 iframe URL 的导航缓存（偶发 ERR_ABORTED）
+  q.set('_cb', String(Date.now()));
+  return `https://player.bilibili.com/player.html?${q}`;
+}
+
+/** 在线播放器偶发只挂一个空白 about:blank，这里检测并自动重试 */
+let onlineGuard = null;
+function guardOnlineFrame() {
+  clearTimeout(onlineGuard);
+  const check = (tries) => {
+    const f = $('#biliFrame');
+    if (!f || state.playMode !== 'online' || !$('#playerBox').contains(f)) return;
+    let blank = false;
+    try {
+      // 真的跨域加载成功时读 href 会抛异常；能读到 about:blank 说明导航没成
+      blank = f.contentWindow.location.href === 'about:blank';
+    } catch {
+      blank = false;
+    }
+    if (!blank) return;
+    if (tries < 2) {
+      f.src = biliPlayerUrl(state.course.meta, state.t, false);
+      onlineGuard = setTimeout(() => check(tries + 1), 4000);
+      return;
+    }
+    // 两次都不行，给个能点的出口，别让用户对着黑屏猜
+    const box = $('#playerBox');
+    if ($('#onlineFail')) return;
+    const tip = document.createElement('div');
+    tip.className = 'player-error';
+    tip.id = 'onlineFail';
+    tip.innerHTML = `<div class="pe-in">
+      <b>B站播放器这次没加载出来</b>
+      <p>网络或 B站 播放器临时抽风，重试通常就好。也可以直接用本地视频（高清）或在浏览器里看。</p>
+      <div class="pe-actions">
+        <button class="btn btn-primary btn-sm" id="peOnlineRetry">重试在线</button>
+        <button class="btn btn-sm" id="peOnlineLocal">切到本地</button>
+        <button class="btn btn-sm" id="peOnlineOpen">在浏览器打开</button>
+      </div>
+    </div>`;
+    box.appendChild(tip);
+    $('#peOnlineRetry', tip).addEventListener('click', () => { tip.remove(); renderPlayer(); });
+    $('#peOnlineLocal', tip).addEventListener('click', () => setPlayMode('local'));
+    $('#peOnlineOpen', tip).addEventListener('click', () => {
+      const m = state.course.meta;
+      window.open(`https://www.bilibili.com/video/${m.bvid}?p=${m.page || 1}`, '_blank', 'noopener');
+    });
+  };
+  onlineGuard = setTimeout(() => check(0), 4000);
+}
+
+function playModeSwitch(hasVideo) {
+  const mode = state.playMode;
+  return `
+    <button class="pm-btn ${mode === 'local' ? 'on' : ''}" data-pm="local"
+      ${hasVideo ? '' : 'disabled title="这个视频还没下载到本机"'}>本地</button>
+    <button class="pm-btn ${mode === 'online' ? 'on' : ''}" data-pm="online"
+      ${state.course.meta.bvid ? '' : 'disabled title="没有 B站 视频号，无法在线播放"'}>在线</button>`;
+}
+
+function bindPlayMode() {
+  $$('#playModeSlot .pm-btn').forEach((b) => {
+    b.addEventListener('click', () => setPlayMode(b.dataset.pm));
+  });
+  const login = $('#btnBiliLogin');
+  if (login) {
+    renderBiliButton();
+    login.addEventListener('click', () => openBiliLogin());
+  }
+  const quality = $('#btnHd');
+  if (quality) {
+    quality.addEventListener('click', () => downloadHd(quality));
+  }
+  const open = $('#btnOpenBili');
+  if (open) {
+    open.addEventListener('click', () => {
+      const m = state.course.meta;
+      const url = `https://www.bilibili.com/video/${m.bvid}?p=${m.page || 1}`;
+      // 桌面端会被主进程的 setWindowOpenHandler 接管，用系统浏览器打开
+      const w = window.open(url, '_blank', 'noopener');
+      if (!w) location.href = url;
+    });
+  }
+}
+
+/* ---------------- B站 登录 ---------------- */
+
+let biliLoginTimer = null;
+let hdJobSource = null;
+
+/**
+ * 下载 1080P 到本地。
+ * B站 把第三方嵌入播放器的清晰度锁在 360P（切换接口直接 Permission denied），
+ * 想要真高清只能下到本地用「本地」播放。
+ */
+async function downloadHd(btn) {
+  const id = state.courseId;
+  if (!id) return;
+  btn.disabled = true;
+  btn.textContent = '准备中…';
+  try {
+    const { jobId } = await api(`/api/courses/${encodeURIComponent(id)}/download-hd`, { method: 'POST' });
+    if (hdJobSource) hdJobSource.close();
+    hdJobSource = new EventSource(`/api/jobs/${jobId}/events`);
+    hdJobSource.onmessage = async (e) => {
+      const j = JSON.parse(e.data);
+      if (j.status === 'running') {
+        btn.textContent = `下载 1080P ${Math.round(j.pct)}%`;
+        return;
+      }
+      hdJobSource.close();
+      hdJobSource = null;
+      btn.disabled = false;
+      btn.textContent = '下载 1080P 到本地';
+      if (j.status === 'done') {
+        toast('1080P 已下载完成，已切到本地播放');
+        await openCourse(id);
+        localStorage.setItem(PLAY_MODE_KEY + id, 'local');
+        renderPlayer();
+      } else {
+        toast(j.error || '下载失败');
+      }
+    };
+    hdJobSource.onerror = () => {
+      if (hdJobSource) hdJobSource.close();
+      hdJobSource = null;
+      btn.disabled = false;
+      btn.textContent = '下载 1080P 到本地';
+    };
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = '下载 1080P 到本地';
+    toast(err.message);
+  }
+}
+
+/** 把 cookie 交给 Electron 写进 session（内嵌播放器才认这个登录态） */
+async function applyBiliCookies(cookies) {
+  if (!cookies || !Object.keys(cookies).length) return false;
+  if (window.aimate && window.aimate.setBiliCookies) {
+    try { return await window.aimate.setBiliCookies(cookies); } catch { return false; }
+  }
+  return false; // 网页版没法写第三方 cookie
+}
+
+function renderBiliButton() {
+  const btn = $('#btnBiliLogin');
+  if (!btn) return;
+  const me = state.biliMe;
+  const hd = $('#btnHd');
+  // 没登录下不了 1080P，按钮就别放出来误导人
+  if (hd) hd.style.display = me && me.loggedIn ? '' : 'none';
+  if (me && me.loggedIn) {
+    btn.textContent = me.vip ? `已登录 · ${me.uname || 'B站'}（大会员）` : `已登录 · ${me.uname || 'B站'}`;
+    btn.classList.add('bili-chip');
+    btn.title = '点一下可以退出登录';
+  } else {
+    btn.textContent = '登录 B站';
+    btn.classList.remove('bili-chip');
+    btn.title = '登录后在线播放可以选 1080P';
+  }
+}
+
+async function loadBiliMe() {
+  try {
+    const me = await api('/api/bili/me');
+    state.biliMe = me;
+    if (me.loggedIn) await applyBiliCookies(me.cookies);
+  } catch {
+    state.biliMe = { loggedIn: false };
+  }
+  renderBiliButton();
+  return state.biliMe;
+}
+
+function openBiliLogin() {
+  $('#biliLoginMask').classList.remove('hidden');
+  if (state.biliMe && state.biliMe.loggedIn) showBiliLoggedIn(state.biliMe);
+  else refreshBiliQr();
+}
+
+function showBiliLoggedIn(me) {
+  clearInterval(biliLoginTimer);
+  biliLoginTimer = null;
+  $('#biliQr').innerHTML = `<div class="bili-qr-done" style="font-size:42px;line-height:1">✓</div>`;
+  const st = $('#biliState');
+  st.classList.add('ok');
+  st.textContent = `已登录：${me.uname || 'B站账号'}${me.vip ? '（大会员）' : ''}`;
+  $('#btnBiliLogout').style.display = '';
+  $('#btnBiliRefresh').style.display = 'none';
+}
+
+async function refreshBiliQr() {
+  clearInterval(biliLoginTimer);
+  biliLoginTimer = null;
+  $('#btnBiliLogout').style.display = 'none';
+  $('#btnBiliRefresh').style.display = '';
+  const st = $('#biliState');
+  st.classList.remove('ok');
+  st.textContent = '正在生成二维码…';
+  $('#biliQr').innerHTML = '<div class="qr-skeleton"></div>';
+  try {
+    const qr = await api('/api/bili/login/qr');
+    $('#biliQr').innerHTML = qr.svg;
+    st.textContent = '打开 B站 App → 我的 → 扫一扫';
+    biliLoginTimer = setInterval(() => pollBili(qr.key), 1500);
+  } catch (e) {
+    $('#biliQr').innerHTML = '';
+    st.textContent = `二维码没生成出来：${e.message}`;
+  }
+}
+
+async function pollBili(key) {
+  try {
+    const r = await api('/api/bili/login/poll?key=' + encodeURIComponent(key));
+    const st = $('#biliState');
+    if (r.status === 'scanned') {
+      st.textContent = '已扫码，在手机上点「确认登录」';
+    } else if (r.status === 'expired') {
+      clearInterval(biliLoginTimer);
+      biliLoginTimer = null;
+      st.textContent = '二维码过期了，点「刷新二维码」重来';
+    } else if (r.status === 'error') {
+      clearInterval(biliLoginTimer);
+      biliLoginTimer = null;
+      st.textContent = r.message || '登录失败，请重试';
+    } else if (r.status === 'ok') {
+      clearInterval(biliLoginTimer);
+      biliLoginTimer = null;
+      await applyBiliCookies(r.cookies);
+      state.biliMe = { loggedIn: true, uname: r.uname, vip: r.vip, level: r.level };
+      renderBiliButton();
+      showBiliLoggedIn(state.biliMe);
+      toast('B站 已登录，在线播放可以选更高清晰度了');
+      // 重载播放器，让 cookie 立刻生效
+      if (state.playMode === 'online') setTimeout(() => renderPlayer(), 600);
+    }
+  } catch {
+    /* 网络抖一下就等下一轮 */
+  }
+}
+
+async function doBiliLogout() {
+  try {
+    await api('/api/bili/logout', { method: 'POST' });
+    if (window.aimate && window.aimate.clearBiliCookies) {
+      try { await window.aimate.clearBiliCookies(); } catch {}
+    }
+    state.biliMe = { loggedIn: false };
+    renderBiliButton();
+    $('#biliState').classList.remove('ok');
+    toast('已退出 B站 登录');
+    refreshBiliQr();
+    if (state.playMode === 'online') setTimeout(() => renderPlayer(), 400);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+function closeBiliLogin() {
+  clearInterval(biliLoginTimer);
+  biliLoginTimer = null;
+  $('#biliLoginMask').classList.add('hidden');
+}
+
+function setPlayMode(mode) {
+  const { hasVideo } = state.course;
+  if (mode === state.playMode) return;
+  if (mode === 'local' && !hasVideo) {
+    toast('这个视频还没下载到本机，先在线看吧');
+    return;
+  }
+  const v = $('#video');
+  if (v && v.currentTime > 0) state.t = v.currentTime;
+  localStorage.setItem(PLAY_MODE_KEY + state.course.meta.id, mode);
+  state.playMode = mode;
+  renderPlayer();
+  toast(mode === 'local' ? '已切到本地视频：可拖动进度，字幕严格同步' : '已切到 B站在线播放器');
+}
+
+function playerError(msg) {
+  const box = $('#playerBox');
+  if ($('#playerError')) return;
+  const el = document.createElement('div');
+  el.className = 'player-error';
+  el.id = 'playerError';
+  el.innerHTML = `
+    <div class="pe-in">
+      <b>${esc(msg)}</b>
+      <p>文件可能被移动、删除，或者声卡/磁盘一时读不出来。可以先用在线播放继续看。</p>
+      <div class="pe-actions">
+        <button class="btn btn-primary btn-sm" id="peOnline">切到在线播放</button>
+        <button class="btn btn-sm" id="peMute">静音重试</button>
+        <button class="btn btn-sm" id="peRetry">重试本地</button>
+      </div>
+    </div>`;
+  box.appendChild(el);
+  $('#peOnline', el).addEventListener('click', () => setPlayMode('online'));
+  $('#peMute', el).addEventListener('click', () => {
+    el.remove();
+    const v = $('#video');
+    if (v) { v.muted = true; v.load(); v.play().catch(() => {}); }
+  });
+  $('#peRetry', el).addEventListener('click', () => {
+    el.remove();
+    const v = $('#video');
+    if (v) { v.load(); v.play().catch(() => {}); }
+  });
+}
+
+/**
+ * 视频报错时的自救：
+ * Chromium 只要音频渲染器抽风（蓝牙耳机断开、独占设备被抢），
+ * 整个 <video> 都会变成黑屏 + error，看起来就像「视频坏了」。
+ * 这种情况下静音重试一次，先把画面放出来。
+ */
+function onVideoError(v) {
+  const err = v.error;
+  const msg = err ? String(err.message || '') : '';
+  const audioIssue = /audio/i.test(msg) || (err && err.code === 3);
+  if (audioIssue && !v.dataset.mutedRetry) {
+    v.dataset.mutedRetry = '1';
+    v.muted = true;
+    v.load();
+    v.play().catch(() => {});
+    toast('声卡/耳机好像出了点问题，已临时静音播放（点喇叭可恢复声音）');
+    return;
+  }
+  playerError(
+    audioIssue
+      ? '音频设备异常，视频放不出来'
+      : (err && err.code === 4 ? '本地视频文件读不出来（可能被删除或磁盘断开）' : '本地视频加载失败')
+  );
+}
+
 function renderPlayer() {
   const { meta, hasVideo } = state.course;
   const box = $('#playerBox');
   const delBtn = $('#btnDelVideo');
   if (delBtn) delBtn.style.display = hasVideo ? '' : 'none';
   if (videoTimer) { clearInterval(videoTimer); videoTimer = null; }
-  if (hasVideo) {
-    box.innerHTML = `<video id="video" src="/media/${encodeURIComponent(meta.id)}" controls preload="metadata" playsinline></video>`;
+  clearTimeout(onlineGuard);
+
+  state.playMode = currentPlayMode();
+  $('#playModeSlot').innerHTML = playModeSwitch(hasVideo);
+
+  if (state.playMode === 'local' && hasVideo) {
+    box.innerHTML = `<video id="video" src="/media/${encodeURIComponent(meta.id)}?v=${hasVideo}" controls preload="metadata" playsinline></video>`;
     const v = $('#video');
     v.addEventListener('loadedmetadata', () => {
       if (state.t > 3) v.currentTime = state.t;
@@ -413,16 +774,29 @@ function renderPlayer() {
       onTimeUpdate();
     });
     v.addEventListener('pause', saveProgress);
+    v.addEventListener('error', () => onVideoError(v));
     videoTimer = setInterval(() => { if (v.paused) saveProgress(); }, 10000);
   } else {
-    const p = meta.page || 1;
     box.innerHTML = `
-      <iframe id="biliFrame" src="https://player.bilibili.com/player.html?bvid=${meta.bvid}&p=${p}&autoplay=0&danmaku=0&high_quality=1" allowfullscreen scrolling="no" frameborder="0"></iframe>
-      <div style="padding:8px 16px;font-size:12px;color:#8d867a;background:#16150f">
-        播放器加载不出来？<a href="https://www.bilibili.com/video/${meta.bvid}?p=${p}" target="_blank" rel="noreferrer" style="color:#8fd0b8">去 B站 看</a>
-        ，这个页面仍然可以对照讲义提问（点章节会切换提问的时间点）。
+      <iframe id="biliFrame" src="${biliPlayerUrl(meta, state.t, false)}"
+        allowfullscreen scrolling="no" frameborder="0" referrerpolicy="origin"></iframe>
+      <div class="player-foot">
+        <span>在线播放（B站官方播放器）· 字幕和讲义仍按时间轴走</span>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" id="btnHd" style="display:none">下载 1080P 到本地</button>
+        <button class="btn btn-sm" id="btnBiliLogin"></button>
+        <button class="btn btn-sm" id="btnOpenBili">在浏览器打开</button>
       </div>`;
+    if (!hasVideo) {
+      // 没下载视频时给个明确说明，避免用户以为「播放器坏了」
+      const tip = document.createElement('div');
+      tip.className = 'player-tip';
+      tip.textContent = '这个视频没有下载到本机，正在用 B站 在线播放。想要本地流畅播放，可以重新导入并下载。';
+      box.insertBefore(tip, box.firstChild);
+    }
+    guardOnlineFrame();
   }
+  bindPlayMode();
   renderStrip();
 }
 
@@ -437,7 +811,8 @@ function seek(t) {
     else v.addEventListener('loadedmetadata', apply, { once: true });
   } else {
     const meta = state.course.meta;
-    $('#biliFrame').src = `https://player.bilibili.com/player.html?bvid=${meta.bvid}&p=${meta.page || 1}&autoplay=1&danmaku=0&t=${Math.floor(t)}`;
+    const frame = $('#biliFrame');
+    if (frame) frame.src = biliPlayerUrl(meta, t, true);
     state.t = t;
     onTimeUpdate();
   }
@@ -516,6 +891,38 @@ function renderStrip() {
 }
 
 /* ---------------- 字幕 ---------------- */
+
+/* 字幕字号：A− / A+ 实时生效，并记住用户的选择 */
+const SUB_FONT_MIN = 12;
+const SUB_FONT_MAX = 30;
+const SUB_FONT_DEFAULT = 15;
+const SUB_FONT_KEY = 'aimate.subtitleFontSize';
+let subFontPx = SUB_FONT_DEFAULT;
+
+function applySubtitleFont(px, save = true) {
+  const n = Math.round(Number(px));
+  if (!Number.isFinite(n)) return;
+  subFontPx = Math.min(SUB_FONT_MAX, Math.max(SUB_FONT_MIN, n));
+  document.documentElement.style.setProperty('--sub-font', `${subFontPx}px`);
+  const label = $('#subFontValue');
+  if (label) label.textContent = subFontPx;
+  if (save) {
+    try { localStorage.setItem(SUB_FONT_KEY, String(subFontPx)); } catch {}
+  }
+}
+
+function initSubtitleFont() {
+  let saved = SUB_FONT_DEFAULT;
+  try {
+    const raw = localStorage.getItem(SUB_FONT_KEY);
+    if (raw) saved = Number(raw) || SUB_FONT_DEFAULT;
+  } catch {}
+  applySubtitleFont(saved, false);
+}
+
+$('#subFontMinus')?.addEventListener('click', () => applySubtitleFont(subFontPx - 1));
+$('#subFontPlus')?.addEventListener('click', () => applySubtitleFont(subFontPx + 1));
+initSubtitleFont();
 
 let subEls = [];
 function renderSubs() {
@@ -1380,10 +1787,51 @@ function openSettings(force) {
     $('#setSess').value = '';
     $('#setSess').placeholder = s.hasSess ? '已保存（留空则不修改）' : '浏览器登录 B站 后，从 Cookie 里复制 SESSDATA';
     $('#setAsr').value = localStorage.getItem('asrModel') || 'small';
+    $('#setVideoDir').value = s.videoDir || '';
     if (syncLocalModelField()) loadLocalModels(true);
+    updateVideoDirHint();
   });
   if (force) $('#settingsMask').dataset.force = '1';
 }
+
+/** 视频目录那一栏的说明：默认位置 / 自定义位置一眼看清 */
+let defaultDataDir = '';
+const winPath = (p) => String(p || '').replace(/\//g, '\\');
+function updateVideoDirHint() {
+  const v = $('#setVideoDir').value.trim();
+  const hint = $('#videoDirHint');
+  if (v) {
+    hint.innerHTML = `视频会存成 <code>${esc(winPath(v))}\\课程ID\\video.mp4</code>。只影响之后下载的视频。`;
+  } else {
+    hint.innerHTML = defaultDataDir
+      ? `留空 = 跟讲义一起放在 <code>${esc(winPath(defaultDataDir))}\\课程ID\\</code>。`
+      : '留空 = 跟讲义放在一起。C 盘紧张的话可以指到大容量硬盘。';
+  }
+}
+
+$('#btnPickVideoDir').addEventListener('click', async () => {
+  // 桌面客户端走系统选目录对话框；浏览器里只能手填
+  if (window.aimate && window.aimate.pickFolder) {
+    const dir = await window.aimate.pickFolder($('#setVideoDir').value.trim());
+    if (dir) { $('#setVideoDir').value = dir; updateVideoDirHint(); }
+  } else {
+    toast('网页版请直接粘贴文件夹路径');
+  }
+});
+
+$('#btnResetVideoDir').addEventListener('click', () => {
+  $('#setVideoDir').value = '';
+  updateVideoDirHint();
+});
+
+$('#btnOpenVideoDir').addEventListener('click', () => {
+  const dir = $('#setVideoDir').value.trim() || defaultDataDir;
+  if (!dir) return;
+  if (window.aimate && window.aimate.openFolder) window.aimate.openFolder(dir);
+  else toast('网页版没法直接打开文件夹');
+});
+
+$('#setVideoDir').addEventListener('input', updateVideoDirHint);
 
 $('#btnSettings').addEventListener('click', () => openSettings(false));
 $('#btnCancelSet').addEventListener('click', () => $('#settingsMask').classList.add('hidden'));
@@ -1412,13 +1860,14 @@ $('#btnSaveSet').addEventListener('click', async () => {
   if (key) body.apiKey = key;
   const sess = $('#setSess').value.trim();
   if (sess) body.sessdata = sess;
+  body.videoDir = $('#setVideoDir').value.trim();
   localStorage.setItem('asrModel', $('#setAsr').value);
   try {
     await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     $('#settingsMask').classList.add('hidden');
     delete $('#settingsMask').dataset.force;
     await refreshModel();
-    toast('已保存');
+    toast(body.videoDir ? '已保存，之后下载的视频会放到新位置' : '已保存');
   } catch (e) {
     toast(e.message);
   }
@@ -1428,8 +1877,16 @@ $('#settingsMask').addEventListener('click', (e) => {
   if (e.target.id === 'settingsMask' && !$('#settingsMask').dataset.force) $('#settingsMask').classList.add('hidden');
 });
 
-/* ---------------- 导出 ---------------- */
+/* ---------------- B站 登录弹窗 ---------------- */
 
+$('#btnBiliRefresh').addEventListener('click', () => refreshBiliQr());
+$('#btnBiliClose').addEventListener('click', () => closeBiliLogin());
+$('#btnBiliLogout').addEventListener('click', () => doBiliLogout());
+$('#biliLoginMask').addEventListener('click', (e) => {
+  if (e.target.id === 'biliLoginMask') closeBiliLogin();
+});
+
+/* ---------------- 导出 ---------------- */
 $('#btnExport').addEventListener('click', () => {
   window.open(`/api/courses/${state.courseId}/export`, '_blank');
 });
@@ -1448,5 +1905,12 @@ $('#btnExport').addEventListener('click', () => {
     const p = providerCache;
     if (p && p.current === 'deepseek' && !p.hasKey) setTimeout(() => openSettings(true), 600);
   } catch {}
+  try {
+    const paths = await api('/api/paths');
+    defaultDataDir = paths.dataDir || '';
+    if (!$('#setVideoDir').value) updateVideoDirHint();
+  } catch {}
+  // B站 登录态：每次启动把 cookie 重新灌进 session（Electron 重启后 session 里没有）
+  loadBiliMe();
   renderHome();
 })();
