@@ -8,13 +8,13 @@
   "scripts": {
     "start": "node server/index.js",
     "electron": "electron electron/main.js",
-    "build:dir": "electron-builder --win dir --x64",
-    "build:installer": "electron-builder --win nsis --x64",
+    "build:dir": "electron-builder --win dir --x64 --publish never",
+    "build:installer": "electron-builder --win nsis --x64 --publish never",
     "install:app": "node tools/install-app.js",
     "enable-startup": "node tools/set-startup.js on",
     "disable-startup": "node tools/set-startup.js off",
     "dist": "npm run build:dir && npm run install:app",
-    "dist:portable": "electron-builder --win portable --x64"
+    "dist:portable": "electron-builder --win portable --x64 --publish never"
   },
   "dependencies": {
     "express": "^4.19.2",
