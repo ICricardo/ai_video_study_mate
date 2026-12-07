@@ -55,6 +55,17 @@ function friendlyError(err, baseUrl) {
 async function chatStream({ messages, temperature = 0.6, maxTokens = 3000, onDelta, signal }) {
   const s = requireKey();
   let res;
+  const body = {
+    model: s.model,
+    messages,
+    temperature,
+    max_tokens: maxTokens,
+    stream: true,
+  };
+  // Ollama 思考型模型（qwen3.5 等）默认先输出 reasoning，正文 content 在后面。
+  // 思考一旦吃满 max_tokens，正文就是空的，前端只剩“参考手册”一行——表现为“问一次不回，再问才回”。
+  // 问答走直答模式：快，且不会把 token 预算耗在思考上。
+  if (s.provider === 'ollama' || isLocalBase(s.baseUrl)) body.reasoning_effort = 'none';
   try {
     res = await fetch(endpoint(s.baseUrl, '/chat/completions'), {
       method: 'POST',
@@ -63,13 +74,7 @@ async function chatStream({ messages, temperature = 0.6, maxTokens = 3000, onDel
         'Content-Type': 'application/json',
         Authorization: `Bearer ${s.apiKey || 'ollama'}`,
       },
-      body: JSON.stringify({
-        model: s.model,
-        messages,
-        temperature,
-        max_tokens: maxTokens,
-        stream: true,
-      }),
+      body: JSON.stringify(body),
     });
   } catch (e) {
     throw friendlyError(e, s.baseUrl);
@@ -114,6 +119,9 @@ async function chatStream({ messages, temperature = 0.6, maxTokens = 3000, onDel
         /* 忽略不完整分片 */
       }
     }
+  }
+  if (!full.trim()) {
+    throw new Error('模型没有返回正文（思考可能占满了 token 预算），请重试');
   }
   return full;
 }

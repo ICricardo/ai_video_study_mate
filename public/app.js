@@ -277,7 +277,9 @@ async function openCourse(id) {
   }
 
   localStorage.removeItem('chat:' + id); // 旧版本遗留的对话，直接丢掉
-  state.history = JSON.parse(localStorage.getItem(state.chatKey) || '[]');
+  // 丢掉历史上思考占满预算留下的空回复，避免它继续污染上下文
+  state.history = (JSON.parse(localStorage.getItem(state.chatKey) || '[]') || [])
+    .filter((m) => !(m.role === 'assistant' && !String(m.content || '').trim()));
   state.t = Number(localStorage.getItem('t:' + id) || 0);
   if (data.meta.input && /^https?:/.test(data.meta.input)) localStorage.setItem('lastUrl', data.meta.input);
   $('#topTitle').textContent = data.meta.title;
@@ -1098,7 +1100,9 @@ function msgHtml(m, i) {
 }
 
 function saveChat() {
-  localStorage.setItem(state.chatKey || 'chat:' + state.courseId, JSON.stringify(state.history.slice(-40)));
+  localStorage.setItem(state.chatKey || 'chat:' + state.courseId, JSON.stringify(
+    state.history.filter((m) => m.role !== 'assistant' || String(m.content || '').trim()).slice(-40)
+  ));
 }
 
 const QUICK_TEXT = {
@@ -1268,7 +1272,9 @@ async function ask(question, mode) {
         mode,
         images: attachments.images,
         audio: attachments.audio,
-        history: state.history.slice(-7, -1).map((m) => ({ role: m.role, content: m.content })),
+        history: state.history.slice(-7, -1)
+          .filter((m) => m.role !== 'assistant' || String(m.content || '').trim())
+          .map((m) => ({ role: m.role, content: m.content })),
       }),
     });
     if (!res.ok) {
