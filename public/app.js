@@ -1033,7 +1033,7 @@ function renderOutline() {
         <div class="chapter-head">
           <span class="chapter-num">${c.id}</span>
           <span class="chapter-title">${esc(c.title)}</span>
-          <span class="chapter-time">${fmt(c.start)}</span>
+          <button type="button" class="chapter-time" data-t="${c.start}" title="跳到 ${fmt(c.start)}">${fmt(c.start)}</button>
         </div>
         <div class="chapter-body">
           <p class="summary">${esc(c.summary)}</p>
@@ -1052,9 +1052,14 @@ function renderOutline() {
 
   $$('.chapter-head', panel).forEach((h) => {
     h.addEventListener('click', () => {
-      const card = h.parentElement;
-      card.classList.toggle('open');
-      seek(Number(state.course.outline.chapters.find((c) => c.id === Number(card.dataset.ch)).start));
+      h.parentElement.classList.toggle('open');
+    });
+  });
+  // 时间戳是独立按钮：只跳转，不展开/收起
+  $$('.chapter-time', panel).forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      seek(Number(b.dataset.t));
     });
   });
   $$('.ask-chip[data-q]', panel).forEach((b) => b.addEventListener('click', () => ask(b.dataset.q, 'explain')));

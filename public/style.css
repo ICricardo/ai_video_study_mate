@@ -451,7 +451,18 @@ body.resizing iframe { pointer-events: none; }
 }
 .chapter.cur .chapter-num { background: var(--brand); color: #fff; }
 .chapter-title { font-size: 13.5px; font-weight: 600; line-height: 1.5; flex: 1; }
-.chapter-time { font-family: var(--mono); font-size: 11px; color: var(--faint); flex: none; margin-top: 3px; }
+.chapter-time {
+  font-family: var(--mono); font-size: 11px; color: var(--faint); flex: none;
+  margin-top: 1px; padding: 3px 7px; border-radius: 6px; line-height: 1.2;
+  border: 1px solid transparent; background: transparent; cursor: pointer;
+  transition: color .14s, background .14s, border-color .14s;
+}
+.chapter-time:hover {
+  color: var(--brand-deep); background: rgba(47, 111, 94, .08);
+  border-color: rgba(47, 111, 94, .22);
+}
+.chapter-time:active { transform: translateY(1px); }
+.chapter-time:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
 .chapter-body { padding: 0 14px 14px 46px; display: none; }
 .chapter.open .chapter-body { display: block; }
 .chapter-body p.summary { margin: 0 0 10px; color: var(--ink-2); font-size: 13px; }
